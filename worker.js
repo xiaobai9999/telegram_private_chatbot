@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.3";
+const VERSION = "5.4.4";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt });
 const management = createUserManagement({ tgCall });
 const visitorSettings = createVisitorSettings({ tgCall });
@@ -13,8 +13,8 @@ const ADMIN_MENU_ROWS = [
     [["⛔用户封禁", "manage:page:banned"], ["🗑️垃圾关键词", "spam"]],
     [["💬拉黑用户回复", "vis:page:blocked"], ["🔐权限设置", "vis:page:permissions"]],
     [["📋回复模板", "manage:page:templates"], ["🔑验证码设置", "cap:page:captcha"]],
-    [["🕒时区设置", "vis:page:timezone"], ["👥访客管理", "visitors:list:1"]],
-    [["ℹ️查看版本", "version"]],
+    [["🕒时区设置", "vis:page:timezone"], ["ℹ️查看版本", "version"]],
+    [["👥 访客管理", "visitor"]],
 ];
 const REMOVED_ANNOUNCEMENT_BUTTON = /^admin:(?:broadcast:cancel$|manage:(?:(?:page|ask):broadcast$|set:broadcast(?:send|cancel):))/;
 const REMOVED_ANNOUNCEMENT_PROMPTS = new Set([
@@ -914,14 +914,15 @@ function sendGroupReply(msg, env, text, keyboard) {
 
 async function showAdminMenu(msg, env, page = "menu", edit = false) {
     const button = (text, action) => ({ text, callback_data: `admin:${action}` });
+    const userId = page === "visitor" || page === "topic" || (page === "menu" && !edit)
+        ? await findTopicUser(msg.message_thread_id, env)
+        : null;
+    if (page === "visitor") page = userId ? "topic" : "visitors:list:1";
     let text;
     let keyboard;
     if (page === "menu" || page === "topic" || page === "home") {
-        const userId = page === "topic" || (page === "menu" && !edit)
-            ? await findTopicUser(msg.message_thread_id, env)
-            : null;
         if (userId) {
-            text = "访客管理\n在本话题发送普通消息，机器人会转发给该访客。";
+            text = "👤 访客管理\n\n在本话题发送普通消息，机器人会转发给该访客。";
             const [record, banned, verified] = await Promise.all([
                 safeGetJSON(env, `user:${userId}`), env.TOPIC_MAP.get(`banned:${userId}`), env.TOPIC_MAP.get(`verified:${userId}`),
             ]);
@@ -929,9 +930,13 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
             const banAction = banned ? "unban" : "ban";
             const verifyAction = verified === "trusted" ? "reset" : "trust";
             keyboard = [
-                [button(TOPIC_MENU_ACTIONS.info, "info"), button(TOPIC_MENU_ACTIONS[conversationAction], conversationAction)],
-                [button(TOPIC_MENU_ACTIONS[banAction], banAction), button(TOPIC_MENU_ACTIONS[verifyAction], verifyAction)],
-                [button("⚙️打开主菜单", "home"), button("🗑️垃圾关键词", "spam")],
+                [button(`ℹ️ ${TOPIC_MENU_ACTIONS.info}`, "info")],
+                [button(`${record?.closed ? "🔓" : "🔒"} ${TOPIC_MENU_ACTIONS[conversationAction]}`, conversationAction)],
+                [button(`${banned ? "✅" : "⛔"} ${TOPIC_MENU_ACTIONS[banAction]}`, banAction)],
+                [button(`🛡️ ${TOPIC_MENU_ACTIONS[verifyAction]}`, verifyAction)],
+                [button("🗑️ 垃圾关键词", "spam")],
+                [button("👥 全部访客", "visitors:list:1")],
+                [button("↩️ 返回主菜单", "home")],
             ];
         } else {
             text = "主菜单";
@@ -1132,7 +1137,8 @@ async function handleAdminMenuCallback(query, env, ctx) {
         }
         return;
     }
-    const action = query.data.slice("admin:".length);
+    const menuAction = query.data.slice("admin:".length);
+    const action = menuAction === "visitors:list:1" && msg.text === "主菜单" ? "visitor" : menuAction;
     await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id });
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
@@ -1142,7 +1148,7 @@ async function handleAdminMenuCallback(query, env, ctx) {
     } else if (type === "set" && module) {
         const result = await module.apply(env, operation, undefined, { operatorId: query.from.id, threadId: msg.message_thread_id, messageId: msg.message_id, ctx });
         await sendAdminResult(msg, env, namespace, result);
-    } else if ((module && type === "page") || ["menu", "home", "topic", "spam", "version", "host", "spam:reset"].includes(action) || /^(spam:(list|details)|visitors:(list|detail)):/.test(action)) {
+    } else if ((module && type === "page") || ["menu", "home", "topic", "visitor", "spam", "version", "host", "spam:reset"].includes(action) || /^(spam:(list|details)|visitors:(list|detail)):/.test(action)) {
         await showAdminMenu(msg, env, action, true);
     } else if (namespace === "terminate") {
         const userId = Number(type);
