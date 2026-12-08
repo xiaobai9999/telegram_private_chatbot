@@ -32,9 +32,9 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           if ! gh release view "v$version" >/dev/null 2>&1; then
             gh release create "v$version" --target "$GITHUB_SHA" --title "Telegram Private Chatbot v$version" --notes-file - <<'NOTES'
-          移除消息公告及广播功能。点击旧公告按钮时，机器人会移除该条消息上的公告按钮。
+          回复旧公告提示时，机器人会识别并尝试删除该提示，即使公告的输入记录已过期。
 
-          在管理群任意话题发送 `/help`，即可打开更新后的主菜单。
+          在管理群发送 `/help` 仍会打开主菜单。Telegram 输入框里挂着的旧回复可点击右侧的「×」关闭。
           NOTES
           fi
   publish:

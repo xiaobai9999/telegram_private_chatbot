@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.2";
+const VERSION = "5.4.3";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt });
 const management = createUserManagement({ tgCall });
 const visitorSettings = createVisitorSettings({ tgCall });
@@ -17,6 +17,10 @@ const ADMIN_MENU_ROWS = [
     [["ℹ️查看版本", "version"]],
 ];
 const REMOVED_ANNOUNCEMENT_BUTTON = /^admin:(?:broadcast:cancel$|manage:(?:(?:page|ask):broadcast$|set:broadcast(?:send|cancel):))/;
+const REMOVED_ANNOUNCEMENT_PROMPTS = new Set([
+    "请回复这条消息，发送要广播的文字、图片、视频、文件或贴纸。发送 /cancel 取消。",
+    "请在这条消息上选择「回复」，发送要广播的文字、图片、视频、文件或贴纸。发送 /cancel 取消。",
+]);
 const ADMIN_MODULES = { cap: captcha, manage: management, vis: visitorSettings };
 const adminPromptsInFlight = new Set();
 const commandCleanupInFlight = new Map();
@@ -1076,16 +1080,21 @@ async function sendAdminResult(msg, env, namespace, result) {
 }
 
 async function consumeAdminInput(msg, env, ctx, command) {
-    const replyId = msg.reply_to_message?.message_id;
+    const reply = msg.reply_to_message;
+    const replyId = reply?.message_id;
     if (!replyId) return false;
     const key = adminPromptKey(env, replyId);
     const prompt = await safeGetJSON(env, key, null);
-    if (!prompt) return false;
-    if (prompt.namespace === "manage" && prompt.operation === "broadcast") {
-        // Suppress replies to old prompts until their stored input expires.
+    const legacyAnnouncement = reply.from?.is_bot && String(reply.from.id) === env.BOT_TOKEN.split(":", 1)[0]
+        && String(reply.chat?.id) === env.SUPERGROUP_ID && !reply.forward_origin
+        && REMOVED_ANNOUNCEMENT_PROMPTS.has(reply.text);
+    if (legacyAnnouncement || (prompt?.namespace === "manage" && prompt.operation === "broadcast")) {
+        if (legacyAnnouncement && command?.name !== "delete") {
+            ctx.waitUntil(tgCall(env, "deleteMessage", { chat_id: env.SUPERGROUP_ID, message_id: replyId }));
+        }
         return !msg.text?.trim().startsWith("/");
     }
-    if (command?.name === "help" || command?.name === "menu") return false;
+    if (!prompt || command?.name === "help" || command?.name === "menu") return false;
     if (prompt.owner !== msg.from.id || adminPromptsInFlight.has(key)) return true;
     adminPromptsInFlight.add(key);
     try {

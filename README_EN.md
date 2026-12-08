@@ -1,4 +1,4 @@
-# Telegram Private Chatbot (v5.4.2)
+# Telegram Private Chatbot (v5.4.3)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
