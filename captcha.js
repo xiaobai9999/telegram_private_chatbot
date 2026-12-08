@@ -2,7 +2,9 @@ const SETTINGS_KEY = "settings:captcha";
 const CHALLENGE_SECONDS = 300;
 const MAX_PENDING_MESSAGES = 10;
 const DAY_MS = 86400000;
+const PREVIEW_HEADING = "验证码测试\n";
 const METHODS = {
+    legacy: "原项目选择题",
     math: "数学题验证",
     button: "按钮验证",
     emoji: "Emoji 验证",
@@ -19,7 +21,7 @@ const PROMPTS = {
 };
 
 function defaultSettings() {
-    return { methods: ["math"], days: 30, questions: [], sticker: { mode: "any" } };
+    return { methods: ["legacy"], days: 30, questions: [], sticker: { mode: "any" } };
 }
 
 function normalizeAnswer(answer) {
@@ -28,6 +30,10 @@ function normalizeAnswer(answer) {
 
 function challengeKey(userId) {
     return `captcha:challenge:${userId}`;
+}
+
+function previewKey(userId) {
+    return `captcha:preview:${userId}`;
 }
 
 function pendingPrefix(userId, challengeId) {
@@ -73,7 +79,16 @@ function activeChallenge(state, settings) {
     return state && (settings.methods.includes(state.method) || (state.method === "math" && state.fallback));
 }
 
-export function createCaptcha({ tgCall, randomId, randomInt }) {
+function matchesAnswer(state, msg) {
+    if (["math", "qa"].includes(state.method)) return [state.answer].flat().includes(normalizeAnswer(msg.text));
+    return state.method === "sticker" && Boolean(msg.sticker && (state.answer === "any" || msg.sticker.file_unique_id === state.answer));
+}
+
+function matchesChoice(state, option) {
+    return (state.method === "button" && option === "ok") || (["legacy", "emoji"].includes(state.method) && state.answer === option);
+}
+
+export function createCaptcha({ tgCall, randomId, randomInt, legacyChallenge }) {
     const running = new Map();
     const recentTGuardChecks = new Map();
 
@@ -152,12 +167,13 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
                 rows: [[["设置 API 地址", "cap:ask:tguardurl"]], [back]],
             };
         }
-        const description = stored ? settings.methods.map(method => METHODS[method]).filter(Boolean).join("、") || "关闭" : "当前项目原有的选择题";
+        const description = settings.methods.map(method => METHODS[method]).filter(Boolean).join("、") || "关闭";
         return {
             text: `验证码设置\n从启用且已配置的方法中随机选取一种。\n当前：${description}\n验证有效期：${settings.days ? `${settings.days} 天` : "永久"}`,
             rows: [
                 [[`${settings.methods.length === 0 ? "✅ " : ""}关闭验证码`, "cap:set:disable"]],
-                ...Object.entries(METHODS).map(([method, label]) => [[`${stored && settings.methods.includes(method) ? "✅ " : ""}${label}`, `cap:set:method:${method}`]]),
+                ...Object.entries(METHODS).map(([method, label]) => [[`${settings.methods.includes(method) ? "✅ " : ""}${label}`, `cap:set:method:${method}`]]),
+                [["🧪 测试当前验证码", "cap:preview"]],
                 [["配置自定义问答", "cap:page:qa"]], [["配置贴纸验证码", "cap:page:sticker"]],
                 [["TGuard API设置", "cap:page:tguard"]], [["验证有效期", "cap:ask:days"]], [back],
             ],
@@ -177,14 +193,14 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
                 break;
             case "method": {
                 if (!Object.hasOwn(METHODS, value)) return reject("不支持这个验证方式。");
-                if (stored && settings.methods.includes(value)) {
+                if (settings.methods.includes(value)) {
                     settings.methods = settings.methods.filter(method => method !== value);
                     break;
                 }
                 if (!usableMethods(env, { ...settings, methods: [value] }).length) {
                     return reject(`${METHODS[value]}需要先完成对应设置。`);
                 }
-                settings.methods = [...new Set([...(stored ? settings.methods : []), value])];
+                settings.methods.push(value);
                 break;
             }
             case "days": {
@@ -248,9 +264,9 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
         return { ok: true, text: "已更新验证码设置。", section };
     }
 
-    async function newTGuardSession(env, settings, userId) {
+    async function newTGuardSession(env, userId, preview) {
         const config = tguardConfig(env);
-        const throttleKey = `captcha:tguard-create:${userId}`;
+        const throttleKey = `captcha:${preview ? "tguard-preview" : "tguard-create"}:${userId}`;
         if (!config) return null;
         try {
             if (await env.TOPIC_MAP.get(throttleKey)) return null;
@@ -312,21 +328,32 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
         await env.TOPIC_MAP.put(key, JSON.stringify(snapshotMessage(message) || {}), { expirationTtl: ttl });
     }
 
-    async function begin(env, settings, userId, pendingMessageId, message) {
+    async function buildChallenge(env, settings, userId, preview = false) {
         const id = randomId(10);
         const options = usableMethods(env, settings);
         let method = options.length ? options[randomInt(0, options.length)] : "math";
-        const session = method === "tguard" ? await newTGuardSession(env, settings, userId) : null;
-        if (method === "tguard" && !session) method = "math";
+        const session = method === "tguard" ? await newTGuardSession(env, userId, preview) : null;
+        const tguardUnavailable = method === "tguard" && !session;
+        if (tguardUnavailable) method = "math";
         const ttl = session?.ttl ?? CHALLENGE_SECONDS;
         const state = { id, method, fallback: !settings.methods.includes(method), expiresAt: Date.now() + ttl * 1000 };
-        if (replayEnabled(env) && Number.isSafeInteger(pendingMessageId)) {
-            state.firstMessageId = pendingMessageId;
-            state.firstMessage = snapshotMessage(message);
-        }
-        const button = (text, option) => ({ text, callback_data: `capv:${id}:${option}` });
+        const button = (text, option) => ({ text, callback_data: `${preview ? "captest" : "capv"}:${id}:${option}` });
         let payload;
         switch (method) {
+            case "legacy": {
+                const question = legacyChallenge();
+                const buttons = question.options.map((answer, index) => button(answer, index));
+                const keyboard = [];
+                for (let index = 0; index < buttons.length; index += question.columns) {
+                    keyboard.push(buttons.slice(index, index + question.columns));
+                }
+                state.answer = String(question.options.indexOf(question.correct));
+                payload = {
+                    text: `🛡️ 人机验证\n\n${question.question}\n\n请点击下方按钮回答。`,
+                    reply_markup: { inline_keyboard: keyboard },
+                };
+                break;
+            }
             case "math": {
                 const left = randomInt(1, 11);
                 const right = randomInt(1, 11);
@@ -366,6 +393,15 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
                 };
                 break;
         }
+        return { state, payload, ttl, tguardUnavailable };
+    }
+
+    async function begin(env, settings, userId, pendingMessageId, message) {
+        const { state, payload, ttl } = await buildChallenge(env, settings, userId);
+        if (replayEnabled(env) && Number.isSafeInteger(pendingMessageId)) {
+            state.firstMessageId = pendingMessageId;
+            state.firstMessage = snapshotMessage(message);
+        }
         const sent = await tgCall(env, "sendMessage", { chat_id: userId, ...payload });
         if (sent.ok) {
             state.promptId = sent.result?.message_id;
@@ -398,12 +434,12 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
         const distinct = [...new Set(pending)];
         const retained = distinct.length > MAX_PENDING_MESSAGES ? [distinct[0], ...distinct.slice(-(MAX_PENDING_MESSAGES - 1))] : distinct;
         await saveVerified(env, userId);
-        const success = { chat_id: userId, text: "✅ 验证成功，可以继续发送消息。" };
-        const notification = state.promptId && ["button", "emoji", "tguard"].includes(state.method)
+        const success = { chat_id: userId, text: state.method === "legacy" ? "✅ 验证成功\n\n您现在可以自由对话了。" : "✅ 验证成功，可以继续发送消息。" };
+        const notification = state.promptId && ["legacy", "button", "emoji", "tguard"].includes(state.method)
             ? tgCall(env, "editMessageText", { ...success, message_id: state.promptId })
             : tgCall(env, "sendMessage", success);
         await Promise.allSettled([notification, env.TOPIC_MAP.delete(challengeKey(userId)), ...keys.map(({ name }) => env.TOPIC_MAP.delete(name))]);
-        return { handled: true, pending: retained, messages, userId, from };
+        return { handled: true, pending: retained, messages, userId, from, deliveryNotice: state.method === "legacy" };
     }
 
     async function start(env, userId, pendingMessageId, message) {
@@ -445,10 +481,8 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
             switch (state.method) {
                 case "math":
                 case "qa":
-                    passed = !command && [state.answer].flat().includes(normalizeAnswer(text));
-                    break;
                 case "sticker":
-                    passed = Boolean(msg.sticker && (state.answer === "any" || msg.sticker.file_unique_id === state.answer));
+                    passed = !command && matchesAnswer(state, msg);
                     break;
                 case "tguard":
                     if (!returnToken || returnToken === state.session.token) passed = await checkTGuard(userId, state.session);
@@ -457,7 +491,7 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
             if (passed) {
                 return finish(env, userId, msg.from, state, state.method === "tguard" && !command ? msg : undefined);
             }
-            if (!command && ["button", "emoji", "tguard"].includes(state.method)) {
+            if (!command && ["legacy", "button", "emoji", "tguard"].includes(state.method)) {
                 await remember(env, userId, state, msg.message_id, msg);
             } else if (!command && (text || msg.sticker)) {
                 await tgCall(env, "sendMessage", { chat_id: userId, text: "验证答案不正确，请按提示再试一次。" });
@@ -486,7 +520,7 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
                 await acknowledge("无法验证。");
                 return { handled: true };
             }
-            let passed = (state.method === "button" && option === "ok") || (state.method === "emoji" && state.answer === option);
+            let passed = matchesChoice(state, option);
             if (state.method === "tguard" && option === "check") passed = await checkTGuard(userId, state.session);
             if (!passed) {
                 await acknowledge(state.method === "tguard" ? "尚未完成，请稍后重试。" : "选择不正确，请重试。");
@@ -497,5 +531,81 @@ export function createCaptcha({ tgCall, randomId, randomInt }) {
         });
     }
 
-    return { read, page, prompt, apply, start, intercept, isAnswer, isEnabled, isVerified, verifyCallback, saveVerified };
+    async function startPreview(env, userId) {
+        const settings = await read(env) ?? defaultSettings();
+        if (!settings.methods.length) {
+            await tgCall(env, "sendMessage", { chat_id: userId, text: "验证码已关闭。请在管理群的验证码设置中启用一种方式。" });
+            return;
+        }
+        await serial(`preview:${userId}`, async () => {
+            const { state, payload, ttl, tguardUnavailable } = await buildChallenge(env, settings, userId, true);
+            const note = tguardUnavailable ? "\nTGuard 暂不可用，已改用数学题测试。" : "";
+            const text = `${PREVIEW_HEADING}${METHODS[state.method]}${note}\n\n${payload.text}\n\n发送 /cancel 结束测试。`;
+            const sent = await tgCall(env, "sendMessage", { ...payload, chat_id: userId, text });
+            if (sent.ok && sent.result?.message_id) {
+                state.promptId = sent.result.message_id;
+                await env.TOPIC_MAP.put(previewKey(userId), JSON.stringify(state), { expirationTtl: Math.max(60, ttl) });
+            }
+        });
+    }
+
+    async function interceptPreview(msg, env, command) {
+        const userId = msg.chat.id;
+        const key = previewKey(userId);
+        const returnToken = command?.name === "start" && /^tg_([a-z0-9_-]+)$/i.exec(command.argument)?.[1];
+        if (msg.text?.trim().startsWith("/") && command?.name !== "cancel" && !returnToken) return false;
+
+        const saved = await env.TOPIC_MAP.get(key, { type: "json" });
+        const reply = msg.reply_to_message;
+        const oldPrompt = reply?.from?.is_bot && String(reply.from.id) === env.BOT_TOKEN.split(":", 1)[0]
+            && !reply.forward_origin && reply.text?.startsWith(PREVIEW_HEADING);
+        if (!saved && !oldPrompt) return false;
+        return serial(`preview:${userId}`, async () => {
+            const state = await env.TOPIC_MAP.get(key, { type: "json" });
+            if (returnToken && (state?.method !== "tguard" || returnToken !== state.session.token)) return false;
+
+            let text;
+            if (!(state?.expiresAt > Date.now()) || (oldPrompt && reply.message_id !== state.promptId)) {
+                text = "验证码测试已结束。请从验证码设置重新打开测试。";
+            } else if (command?.name === "cancel") {
+                await env.TOPIC_MAP.delete(key);
+                text = "已取消验证码测试。";
+            } else if (matchesAnswer(state, msg) || (returnToken && await checkTGuard(`preview:${userId}`, state.session))) {
+                await env.TOPIC_MAP.delete(key);
+                text = "✅ 验证码测试通过。";
+            } else {
+                text = state.method === "tguard" ? "TGuard 尚未完成。请完成验证后点「检查验证」。" : "测试答案不正确，请按测试提示再试一次。";
+            }
+            await tgCall(env, "sendMessage", { chat_id: userId, text });
+            return true;
+        });
+    }
+
+    async function verifyPreview(query, env) {
+        const [, id, option] = query.data.split(":");
+        const userId = query.from?.id;
+        const acknowledge = text => tgCall(env, "answerCallbackQuery", { callback_query_id: query.id, text });
+        if (query.message?.chat?.type !== "private" || query.message.chat.id !== userId) {
+            await acknowledge("请在机器人私聊中测试。");
+            return;
+        }
+        await serial(`preview:${userId}`, async () => {
+            const key = previewKey(userId);
+            const state = await env.TOPIC_MAP.get(key, { type: "json" });
+            if (!(state?.expiresAt > Date.now()) || state.id !== id || state.promptId !== query.message.message_id) {
+                await acknowledge("验证码测试已结束。");
+                return;
+            }
+            const passed = matchesChoice(state, option) || (state.method === "tguard" && option === "check" && await checkTGuard(`preview:${userId}`, state.session));
+            if (!passed) {
+                await acknowledge(state.method === "tguard" ? "尚未完成，请稍后重试。" : "选择不正确，请重试。");
+                return;
+            }
+            await env.TOPIC_MAP.delete(key);
+            await acknowledge("验证码测试通过。");
+            await tgCall(env, "editMessageText", { chat_id: userId, message_id: state.promptId, text: "✅ 验证码测试通过。" });
+        });
+    }
+
+    return { read, page, prompt, apply, start, intercept, isAnswer, isEnabled, isVerified, verifyCallback, saveVerified, startPreview, interceptPreview, verifyPreview };
 }

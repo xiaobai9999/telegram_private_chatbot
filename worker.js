@@ -4,8 +4,9 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.4";
-const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt });
+const VERSION = "5.4.5";
+const CAPTCHA_TEST_START = "captcha_test";
+const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt, legacyChallenge });
 const management = createUserManagement({ tgCall });
 const visitorSettings = createVisitorSettings({ tgCall });
 const ADMIN_MENU_ROWS = [
@@ -478,6 +479,8 @@ export default {
       const query = update.callback_query;
       if (typeof query.data === "string" && query.data.startsWith("admin:")) {
         await handleAdminMenuCallback(query, normalizedEnv, ctx);
+      } else if (typeof query.data === "string" && query.data.startsWith("captest:")) {
+        await captcha.verifyPreview(query, normalizedEnv);
       } else if (typeof query.data === "string") {
         const result = await captcha.verifyCallback(query, normalizedEnv);
         if (result?.handled) {
@@ -546,10 +549,16 @@ async function handlePrivateMessage(msg, env, ctx) {
       return;
   }
 
-  const isBanned = await env.TOPIC_MAP.get(`banned:${userId}`);
-  if (isBanned) return visitorSettings.onBlocked(msg, env);
   const command = msg.text?.startsWith("/") ? await parseGroupCommand(msg.text.trim(), env) : null;
   const isStart = command?.name === "start";
+  if (isStart && command.argument === CAPTCHA_TEST_START) {
+      if (await isAdminUser(env, userId)) await captcha.startPreview(env, userId);
+      else await tgCall(env, "sendMessage", { chat_id: userId, text: "验证码测试仅供管理群管理员使用。" });
+      return;
+  }
+  if (await captcha.interceptPreview(msg, env, command)) return;
+  const isBanned = await env.TOPIC_MAP.get(`banned:${userId}`);
+  if (isBanned) return visitorSettings.onBlocked(msg, env);
   if (command?.name === "start" || command?.name === "help") await visitorSettings.onPrivateHelp(msg, env);
   if (command?.name === "help" || (msg.text?.startsWith("/") && !isStart)) return;
   if (isStart && /^[a-z0-9_-]{1,64}$/i.test(command.argument) && !command.argument.startsWith("tg_")) {
@@ -601,6 +610,9 @@ async function replayVisitorMessages(result, from, env, ctx) {
             await env.TOPIC_MAP.put(forwardedKey, "1", { expirationTtl: 3600 });
             delivered++;
         }
+    }
+    if (result.deliveryNotice && delivered > 0) {
+        await tgCall(env, "sendMessage", { chat_id: userId, text: `📩 刚才的 ${delivered} 条消息已帮您送达。` });
     }
     return delivered;
 }
@@ -814,7 +826,6 @@ async function forwardToTopic(msg, userId, key, env, ctx) {
         if (!copied.ok) return false;
     }
     ctx.waitUntil(recordDelivery(env, "received", userId, msg.message_id));
-    ctx.waitUntil(ackDelivery(env, userId, msg.message_id));
     return true;
 }
 
@@ -922,7 +933,7 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
     let keyboard;
     if (page === "menu" || page === "topic" || page === "home") {
         if (userId) {
-            text = "👤 访客管理\n\n在本话题发送普通消息，机器人会转发给该访客。";
+            text = "👤 访客管理\n\n转发消息给访客。";
             const [record, banned, verified] = await Promise.all([
                 safeGetJSON(env, `user:${userId}`), env.TOPIC_MAP.get(`banned:${userId}`), env.TOPIC_MAP.get(`verified:${userId}`),
             ]);
@@ -1143,7 +1154,17 @@ async function handleAdminMenuCallback(query, env, ctx) {
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
     const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
-    if (type === "ask" && (module || namespace === "spam")) {
+    if (action === "cap:preview") {
+        const bot = await tgCall(env, "getMe", {});
+        const username = bot.result?.username;
+        if (!/^[a-z0-9_]+$/i.test(username || "")) {
+            await sendGroupReply(msg, env, "无法打开验证码测试，请稍后再试。");
+            return;
+        }
+        await sendGroupReply(msg, env, "在机器人私聊中试答当前验证码。", [[{
+            text: "打开验证码测试", url: `https://t.me/${username}?start=${CAPTCHA_TEST_START}`,
+        }]]);
+    } else if (type === "ask" && (module || namespace === "spam")) {
         await requestAdminInput(query, env, namespace, operation);
     } else if (type === "set" && module) {
         const result = await module.apply(env, operation, undefined, { operatorId: query.from.id, threadId: msg.message_thread_id, messageId: msg.message_id, ctx });
@@ -1554,6 +1575,16 @@ function pendingMessageData(msg) {
     return { text: msg.text, caption: msg.caption };
 }
 
+function legacyChallenge() {
+    const question = LOCAL_QUESTIONS[secureRandomInt(0, LOCAL_QUESTIONS.length)];
+    return {
+        question: question.question,
+        correct: question.correct_answer,
+        options: shuffleArray([...question.incorrect_answers, question.correct_answer]),
+        columns: CONFIG.BUTTON_COLUMNS,
+    };
+}
+
 async function sendVerificationChallenge(userId, env, pendingMsgId, originalMessage) {
     // 【修复 #1】检查是否已有进行中的验证
     const existingChallenge = await env.TOPIC_MAP.get(`user_challenge:${userId}`);
@@ -1601,13 +1632,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, originalMess
         return;
     }
 
-    // 【修复 #9】使用加密安全的随机数
-    const q = LOCAL_QUESTIONS[secureRandomInt(0, LOCAL_QUESTIONS.length)];
-    const challenge = {
-        question: q.question,
-        correct: q.correct_answer,
-        options: shuffleArray([...q.incorrect_answers, q.correct_answer])
-    };
+    const challenge = legacyChallenge();
 
     // 【修复 #9】使用加密安全的ID生成
     const verifyId = secureRandomId(CONFIG.VERIFY_ID_LENGTH);
@@ -1631,7 +1656,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId, originalMess
     Logger.info('verification_sent', {
         userId,
         verifyId,
-        question: q.question,
+        question: challenge.question,
         pendingCount: state.pending_ids.length
     });
 
