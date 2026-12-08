@@ -32,8 +32,8 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           if ! gh release view "v$version" >/dev/null 2>&1; then
             gh release create "v$version" --target "$GITHUB_SHA" --title "Telegram Private Chatbot v$version" --notes-file - <<'NOTES'
-          - 管理群恢复管理员的 `/help` 命令提示。
-          - 单独发送 `/` 也能打开主菜单。
+          - 管理群输入键盘新增纯 `/help` 快捷键，点击时发送 `/help`。
+          - 发送 `/help keyboard` 可以重新显示快捷键。
           NOTES
           fi
   publish:
