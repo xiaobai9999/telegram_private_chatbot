@@ -32,12 +32,9 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           if ! gh release view "v$version" >/dev/null 2>&1; then
             gh release create "v$version" --target "$GITHUB_SHA" --title "Telegram Private Chatbot v$version" --notes-file - <<'NOTES'
-          在管理群任意话题发送 `/help`，打开主菜单。
+          移除消息公告及广播功能。点击旧公告按钮时，机器人会移除该条消息上的公告按钮。
 
-          - 消息公告只在点「发送广播内容」后等待回复。生成一次预览、取消或返回菜单都会关闭本次输入。确认预览后才发送。
-          - 访客管理可分页查看验证、封禁和会话状态，并打开访客话题。
-          - 升级后首次发送 `/help` 会清理群命令建议。带 `@机器人用户名` 的旧指令仍可用。
-          - 更新中英文 README，添加维护者和贡献者入口。
+          在管理群任意话题发送 `/help`，即可打开更新后的主菜单。
           NOTES
           fi
   publish:

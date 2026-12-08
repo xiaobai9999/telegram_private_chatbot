@@ -4,18 +4,19 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.1";
+const VERSION = "5.4.2";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt });
-const management = createUserManagement({ tgCall, randomId: secureRandomId });
+const management = createUserManagement({ tgCall });
 const visitorSettings = createVisitorSettings({ tgCall });
 const ADMIN_MENU_ROWS = [
     [["💬自动回复", "vis:page:auto"], ["📝默认消息", "vis:page:welcome"]],
     [["⛔用户封禁", "manage:page:banned"], ["🗑️垃圾关键词", "spam"]],
     [["💬拉黑用户回复", "vis:page:blocked"], ["🔐权限设置", "vis:page:permissions"]],
     [["📋回复模板", "manage:page:templates"], ["🔑验证码设置", "cap:page:captcha"]],
-    [["🕒时区设置", "vis:page:timezone"], ["📣消息公告", "manage:page:broadcast"]],
-    [["👥访客管理", "visitors:list:1"], ["ℹ️查看版本", "version"]],
+    [["🕒时区设置", "vis:page:timezone"], ["👥访客管理", "visitors:list:1"]],
+    [["ℹ️查看版本", "version"]],
 ];
+const REMOVED_ANNOUNCEMENT_BUTTON = /^admin:(?:broadcast:cancel$|manage:(?:(?:page|ask):broadcast$|set:broadcast(?:send|cancel):))/;
 const ADMIN_MODULES = { cap: captcha, manage: management, vis: visitorSettings };
 const adminPromptsInFlight = new Set();
 const commandCleanupInFlight = new Map();
@@ -1045,54 +1046,18 @@ function adminPromptKey(env, messageId) {
     return `menu:prompt:${env.SUPERGROUP_ID}:${messageId}`;
 }
 
-function broadcastInputKey(env, owner) {
-    return `menu:broadcast-input:${env.SUPERGROUP_ID}:${owner}`;
-}
-
-async function retireBroadcastInput(env, owner, expectedMessageId) {
-    const key = broadcastInputKey(env, owner);
-    const messageId = Number(await env.TOPIC_MAP.get(key));
-    if (!messageId || (expectedMessageId && expectedMessageId !== messageId)) return false;
-
-    // Only one webhook can remove the cancel button, even across Worker instances.
-    const target = { chat_id: env.SUPERGROUP_ID, message_id: messageId };
-    const retired = await tgCall(env, "editMessageReplyMarkup", { ...target, reply_markup: { inline_keyboard: [] } });
-    if (!retired.ok) {
-        if (normalizeTgDescription(retired.description).includes("message to edit not found")) {
-            await env.TOPIC_MAP.delete(key);
-        }
-        return false;
-    }
-    await env.TOPIC_MAP.delete(key);
-    await tgCall(env, "deleteMessage", target);
-    return true;
-}
-
 async function requestAdminInput(query, env, namespace, operation) {
     const msg = query.message;
-    const owner = query.from.id;
-    const broadcast = namespace === "manage" && operation === "broadcast";
-    const activeKey = broadcast && broadcastInputKey(env, owner);
-    if (broadcast && adminPromptsInFlight.has(activeKey)) return;
-    if (broadcast) adminPromptsInFlight.add(activeKey);
     const text = namespace === "spam" ? "请回复这条消息，输入一个新的垃圾关键词。发送 /cancel 退出。" : ADMIN_MODULES[namespace]?.prompt?.(operation) || "请回复这条消息完成设置。发送 /cancel 退出。";
-    try {
-        if (broadcast && await env.TOPIC_MAP.get(activeKey)) return;
-        const result = await tgCall(env, "sendMessage", withMessageThreadId({
-            chat_id: env.SUPERGROUP_ID,
-            text,
-            reply_markup: broadcast
-                ? { inline_keyboard: [[{ text: "取消输入", callback_data: "admin:broadcast:cancel" }]] }
-                : { force_reply: true },
-        }, msg.message_thread_id > 1 ? msg.message_thread_id : undefined));
-        const messageId = result.result?.message_id;
-        if (result.ok && messageId) {
-            const options = { expirationTtl: ADMIN_PROMPT_TTL_SECONDS };
-            await env.TOPIC_MAP.put(adminPromptKey(env, messageId), JSON.stringify({ owner, namespace, operation, ...(broadcast && { manualReply: true }) }), options);
-            if (broadcast) await env.TOPIC_MAP.put(activeKey, String(messageId), options);
-        }
-    } finally {
-        if (broadcast) adminPromptsInFlight.delete(activeKey);
+    const result = await tgCall(env, "sendMessage", withMessageThreadId({
+        chat_id: env.SUPERGROUP_ID,
+        text,
+        reply_markup: { force_reply: true },
+    }, msg.message_thread_id > 1 ? msg.message_thread_id : undefined));
+    const messageId = result.result?.message_id;
+    if (result.ok && messageId) {
+        const prompt = { owner: query.from.id, namespace, operation };
+        await env.TOPIC_MAP.put(adminPromptKey(env, messageId), JSON.stringify(prompt), { expirationTtl: ADMIN_PROMPT_TTL_SECONDS });
     }
 }
 
@@ -1116,22 +1081,9 @@ async function consumeAdminInput(msg, env, ctx, command) {
     const key = adminPromptKey(env, replyId);
     const prompt = await safeGetJSON(env, key, null);
     if (!prompt) return false;
-    const slashCommand = msg.text?.trim().startsWith("/");
     if (prompt.namespace === "manage" && prompt.operation === "broadcast") {
-        if (prompt.owner !== msg.from.id) return !slashCommand;
-        if (!prompt.manualReply) {
-            await tgCall(env, "deleteMessage", { chat_id: env.SUPERGROUP_ID, message_id: replyId });
-            return !slashCommand;
-        }
-        if (slashCommand && command?.name !== "cancel") return false;
-        if (await retireBroadcastInput(env, msg.from.id, replyId)) {
-            if (command?.name === "cancel") await sendGroupReply(msg, env, "已取消公告输入。");
-            else {
-                const result = await management.apply(env, "broadcast", msg, { operatorId: msg.from.id, threadId: msg.message_thread_id, ctx });
-                await sendAdminResult(msg, env, "manage", result);
-            }
-        }
-        return true;
+        // Suppress replies to old prompts until their stored input expires.
+        return !msg.text?.trim().startsWith("/");
     }
     if (command?.name === "help" || command?.name === "menu") return false;
     if (prompt.owner !== msg.from.id || adminPromptsInFlight.has(key)) return true;
@@ -1158,18 +1110,24 @@ async function handleAdminMenuCallback(query, env, ctx) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id, text: "此菜单仅供管理群管理员使用。", show_alert: true });
         return;
     }
+    if (REMOVED_ANNOUNCEMENT_BUTTON.test(query.data)) {
+        await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id, text: "消息公告功能已移除。" });
+        const keyboard = msg.reply_markup?.inline_keyboard;
+        if (keyboard) {
+            const remaining = keyboard.map(row => row.filter(button => !REMOVED_ANNOUNCEMENT_BUTTON.test(button.callback_data))).filter(row => row.length);
+            await tgCall(env, "editMessageReplyMarkup", {
+                chat_id: env.SUPERGROUP_ID,
+                message_id: msg.message_id,
+                reply_markup: { inline_keyboard: remaining },
+            });
+        }
+        return;
+    }
     const action = query.data.slice("admin:".length);
     await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id });
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
     const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
-    if (action === "broadcast:cancel") {
-        if (await retireBroadcastInput(env, query.from.id, msg.message_id)) {
-            await sendGroupReply(msg, env, "已取消公告输入。");
-        }
-        return;
-    }
-    if (action !== "manage:ask:broadcast") await retireBroadcastInput(env, query.from.id);
     if (type === "ask" && (module || namespace === "spam")) {
         await requestAdminInput(query, env, namespace, operation);
     } else if (type === "set" && module) {
@@ -1220,15 +1178,10 @@ async function handleAdminReply(msg, env, ctx) {
   if (originalText.startsWith("/")) {
       if (!command) return;
       if (command.name === "menu" || command.name === "help") {
-          await retireBroadcastInput(env, senderId);
           if (env.HIDE_GROUP_COMMAND_SUGGESTIONS === "1") {
               ctx.waitUntil(hideGroupCommandSuggestions(env, msg.from));
           }
           await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
-          return;
-      }
-      if (command.name === "cancel" && await retireBroadcastInput(env, senderId)) {
-          await sendGroupReply(msg, env, "已取消公告输入。");
           return;
       }
       if (command.name === "stats" && !command.argument) {
