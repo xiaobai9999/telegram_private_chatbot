@@ -1,0 +1,68 @@
+name: Publish GitHub release and package
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - .github/workflows/publish-package.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-worker-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'xiaobai9999/telegram_private_chatbot' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Create the versioned release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="$(node -p 'require("./package.json").version')"
+          if ! gh release view "v$version" >/dev/null 2>&1; then
+            gh release create "v$version" --target "$GITHUB_SHA" --title "Telegram Private Chatbot v$version" --notes-file - <<'NOTES'
+          在管理群的「常规」话题发送 `/help`，打开 12 项管理菜单。
+
+          - 支持自动回复、用户封禁、消息权限、回复模板、验证码、时区和分批广播。
+          - 垃圾关键词支持添加、分页查看、删除与重置话题。
+          - 保留旧会话、验证记录和演示机器人链接。带 `@机器人用户名` 的指令继续可用。
+          - Cloudflare Workers 显示边缘运行信息。TGuard 需要配置 HTTPS 地址和 Secret。
+          NOTES
+          fi
+  publish:
+    needs: release
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Check package version and Worker modules
+        run: |
+          node --check worker.js
+          node --check captcha.js
+          node --check user-management.js
+          node --check visitor-settings.js
+      - name: Publish to GitHub Packages
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s\n' '//npm.pkg.github.com/:_authToken=${NODE_AUTH_TOKEN}' > "$RUNNER_TEMP/package.npmrc"
+          name="$(node -p 'require("./package.json").name')"
+          version="$(node -p 'require("./package.json").version')"
+          if ! npm view "$name@$version" version --userconfig "$RUNNER_TEMP/package.npmrc" --registry https://npm.pkg.github.com >/dev/null 2>&1; then
+            npm publish --userconfig "$RUNNER_TEMP/package.npmrc"
+          fi

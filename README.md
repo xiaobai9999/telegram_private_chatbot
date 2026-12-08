@@ -1,7 +1,7 @@
-# 🤖 Telegram Private Chatbot (v5.3) 
+# 🤖 Telegram Private Chatbot (v5.4.0)
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jikssha/telegram_private_chatbot)
-![GitHub stars](https://img.shields.io/github/stars/jikssha/telegram_private_chatbot?style=social)
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
+![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 [![Telegram](https://img.shields.io/badge/Telegram-DM-blue?style=social&logo=telegram)](https://t.me/vaghr_wegram_bot)
 [🇺🇸 English](README_EN.md) | [🇨🇳 简体中文](README.md)
@@ -28,10 +28,12 @@
 
 ### ⚠️ 更新指南：
 Fork用户可直接点击sync 更新同步，自动更新
-手动部署用户复制worker.js代码到worker,重新部署一次
+手动部署用户从完整仓库运行 Wrangler，确保入口文件和三个模块一并发布。
 </details>
 
 ---
+
+当前 fork 由 [xiaobai9999](https://github.com/xiaobai9999) 维护。发布记录见 [GitHub Releases](https://github.com/xiaobai9999/telegram_private_chatbot/releases)。致谢 [原项目](https://github.com/jikssha/telegram_private_chatbot) 和 [BetterForward](https://github.com/SideCloudGroup/BetterForward)。
 
 ## 📑 目录 (Table of Contents)
 
@@ -89,6 +91,29 @@ Telegram 在群里点选命令时可能附上 `@机器人用户名`。本机器�
 
 ---
 
+### 完整管理菜单
+
+在管理群「常规」话题发送 `/help`，打开两列主菜单。访客话题里的 `/menu` 可以快速打开当前访客的操作。
+
+| 入口 | 用途 |
+| --- | --- |
+| 自动回复 | 添加和管理关键词或受限正则规则，可设置生效时段及文字或媒体回复。 |
+| 默认消息 | 自定义访客发送 `/start` 或 `/help` 时看到的文字。 |
+| 用户封禁 | 按用户 ID 封禁、分页查看及解封。 |
+| 垃圾关键词 | 添加、查看、删除规则，暂停过滤，或重置垃圾话题。重置后原话题保留。 |
+| 拉黑用户回复 | 设置封禁用户收到的提示，可关闭或恢复默认。 |
+| 权限设置 | 配置全局默认消息类型及拦截提示。单个访客话题可用 `/permissions`、`/allow`、`/disallow`、`/resetpermissions`。 |
+| 回复模板 | 管理常用回复。访客话题里用 `/r` 查看模板，用 `/r 编号` 发送。 |
+| 验证码设置 | 支持按钮、数学题、Emoji、自定义问答、贴纸、TGuard，支持随机方式和有效期。 |
+| 时区设置 | 设置自动回复规则和统计采用的时区。 |
+| 消息公告 | 预览、确认后分批发送，超过一批可点「继续发送」。 |
+| 查询部署机器IP信息 | 显示当前 Cloudflare Workers 部署及请求的边缘节点。 |
+| 查看版本 | 查看当前 Worker 的版本。 |
+
+设置内容请直接回复机器人弹出的提示，发送 `/cancel` 可取消。`/stats` 查看统计，`/setnote` 和 `/getnote` 管理访客备注，`/verify true` 和 `/verify false` 手动设置验证状态。
+
+使用 TGuard 时，请在 Cloudflare 生产环境设置服务的 HTTPS 地址 `TGUARD_API_URL`，并将 `TGUARD_API_KEY` 存为 Secret。
+
 ## 🚀 部署教程
 
 ### 前置准备
@@ -126,13 +151,13 @@ Telegram 在群里点选命令时可能附上 `@机器人用户名`。本机器�
 
 ### 方法二：手动复制部署 (简单直接)
 
-如果您不想关联 GitHub，可以直接复制代码。
+也可以在本地下载或克隆完整仓库，再使用 Wrangler 发布。
 
 1.  登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)。
 2.  进入 **Workers & Pages** -> **Create Application** -> **Create Worker** ，选择从`hello world`开始。
 3.  命名你的 Worker，点击 **Deploy**。
-4.  点击 **Edit code**，将本项目 `worker.js` 的所有代码复制粘贴进去，覆盖原代码。
-5.  点击右上角 **Deploy** 保存。
+4.  在 `wrangler.toml` 中将 `name` 设置为刚创建的 Worker 名称。运行 `npx wrangler login` 授权登录。
+5.  在仓库根目录运行 `npx wrangler deploy --keep-vars`，发布 `worker.js` 及其模块。
 6.  **配置 KV 与变量**：
     * 去 **Settings** -> **Variables**。
     * 添加 KV 绑定：Variable name 填 `TOPIC_MAP`，并绑定一个 KV 数据库。
@@ -185,7 +210,7 @@ A: 如果你设置了自定义域名不成功，Webhook 改回 workers.dev 域�
 
 ## 📈 Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=jikssha/telegram_private_chatbot&type=date&legend=top-left)](https://www.star-history.com/#jikssha/telegram_private_chatbot&type=date&legend=top-left)
+[![Star History Chart](https://api.star-history.com/svg?repos=xiaobai9999/telegram_private_chatbot&type=date&legend=top-left)](https://www.star-history.com/#xiaobai9999/telegram_private_chatbot&type=date&legend=top-left)
 
 ---
 **如果这个项目对你有帮助，请给个 Star ⭐️ 吧！**

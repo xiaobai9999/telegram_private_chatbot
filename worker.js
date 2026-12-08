@@ -1,4 +1,23 @@
-// Cloudflare Worker：Telegram 双向机器人 v5.3
+// Cloudflare Worker：Telegram 双向机器人
+
+import { createCaptcha } from "./captcha.js";
+import { createUserManagement } from "./user-management.js";
+import { createVisitorSettings } from "./visitor-settings.js";
+
+const VERSION = "5.4.0";
+const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt });
+const management = createUserManagement({ tgCall, randomId: secureRandomId });
+const visitorSettings = createVisitorSettings({ tgCall });
+const ADMIN_MENU_ROWS = [
+    [["💬自动回复", "vis:page:auto"], ["📝默认消息", "vis:page:welcome"]],
+    [["⛔用户封禁", "manage:page:banned"], ["🗑️垃圾关键词", "spam"]],
+    [["💬拉黑用户回复", "vis:page:blocked"], ["🔐权限设置", "vis:page:permissions"]],
+    [["📋回复模板", "manage:page:templates"], ["🔑验证码设置", "cap:page:captcha"]],
+    [["🕒时区设置", "vis:page:timezone"], ["📣消息公告", "manage:page:broadcast"]],
+    [["🌐查询部署机器IP信息", "host"], ["ℹ️查看版本", "version"]],
+];
+const ADMIN_MODULES = { cap: captcha, manage: management, vis: visitorSettings };
+const adminPromptsInFlight = new Set();
 
 // --- 配置常量 ---
 const CONFIG = {
@@ -295,7 +314,9 @@ async function resetUserVerificationAndRequireReverify(env, { userId, userKey, o
         reason
     });
 
-    await sendVerificationChallenge(userId, env, pendingMsgId || null);
+    if (!(await captcha.start(env, userId, pendingMsgId || null)) && await captcha.isEnabled(env)) {
+        await sendVerificationChallenge(userId, env, pendingMsgId || null);
+    }
 }
 
 function parseAdminIdAllowlist(env) {
@@ -449,9 +470,14 @@ export default {
     if (update.callback_query) {
       const query = update.callback_query;
       if (typeof query.data === "string" && query.data.startsWith("admin:")) {
-        await handleAdminMenuCallback(query, normalizedEnv, ctx);
+        await handleAdminMenuCallback({ ...query, workerEdge: request.cf }, normalizedEnv, ctx);
       } else if (typeof query.data === "string") {
-        await handleCallbackQuery(query, normalizedEnv, ctx);
+        const result = await captcha.verifyCallback(query, normalizedEnv);
+        if (result?.handled) {
+          await replayVisitorMessages(result, query.from, normalizedEnv, ctx);
+        } else {
+          await handleCallbackQuery(query, normalizedEnv, ctx);
+        }
       }
       return new Response("OK");
     }
@@ -487,7 +513,7 @@ export default {
         // General 话题的 message_thread_id 可能不存在，或者等于 1
         const text = (msg.text || "").trim();
         const isCommand = !!text && text.startsWith("/");
-        if (msg.message_thread_id || isCommand) {
+        if (msg.message_thread_id || isCommand || msg.reply_to_message) {
             await handleAdminReply(msg, normalizedEnv, ctx);
             return new Response("OK");
         }
@@ -513,32 +539,72 @@ async function handlePrivateMessage(msg, env, ctx) {
       return;
   }
 
-  // 拦截普通用户发送的指令
-  if (msg.text && msg.text.startsWith("/") && msg.text.trim() !== "/start") {
+  const isBanned = await env.TOPIC_MAP.get(`banned:${userId}`);
+  if (isBanned) return visitorSettings.onBlocked(msg, env);
+  const command = msg.text?.startsWith("/") ? await parseGroupCommand(msg.text.trim(), env) : null;
+  const isStart = command?.name === "start";
+  if (command?.name === "start" || command?.name === "help") await visitorSettings.onPrivateHelp(msg, env);
+  if (command?.name === "help" || (msg.text?.startsWith("/") && !isStart)) return;
+  if (isStart && /^[a-z0-9_-]{1,64}$/i.test(command.argument) && !command.argument.startsWith("tg_")) {
+      await env.TOPIC_MAP.put(`visitor:tag:${userId}`, command.argument);
+  }
+  const captchaAnswer = !isStart && await captcha.isAnswer(msg, env);
+  if (!isStart && !captchaAnswer && (!(await visitorSettings.checkPermissions(msg, env)) || await filterSpamMessage(msg, env))) return;
+
+  const verified = await captcha.isVerified(env, userId);
+  const intercepted = await captcha.intercept(msg, env, { verified });
+  if (intercepted?.handled) {
+      await replayVisitorMessages(intercepted, msg.from, env, ctx);
       return;
   }
-
-  const isBanned = await env.TOPIC_MAP.get(`banned:${userId}`);
-  if (isBanned) return;
-  const isStart = msg.text?.trim() === "/start";
-  if (!isStart && await filterSpamMessage(msg, env)) return;
-
-  const verified = await env.TOPIC_MAP.get(`verified:${userId}`);
-
-  if (!verified) {
-    const pendingMsgId = isStart ? null : msg.message_id;
-    await sendVerificationChallenge(userId, env, pendingMsgId);
-    return;
+  const captchaSettings = await captcha.read(env);
+  if (!verified && captchaSettings === null) {
+      await sendVerificationChallenge(userId, env, isStart ? null : msg.message_id, isStart ? null : msg);
+      return;
   }
+  if (isStart) return;
+  await deliverVisitorMessage(msg, userId, key, env, ctx);
+}
 
-  await forwardToTopic(msg, userId, key, env, ctx);
+async function deliverVisitorMessage(msg, userId, key, env, ctx) {
+    const forwarded = await forwardToTopic(msg, userId, key, env, ctx);
+    if (!forwarded) return false;
+    if (msg.text) {
+        const reply = await visitorSettings.onVerifiedMessage(msg, env);
+        const threadId = (await safeGetJSON(env, key, null))?.thread_id;
+        if (reply && threadId) {
+            const { reply_parameters, ...payload } = reply.payload;
+            await tgCall(env, reply.method, { ...payload, chat_id: env.SUPERGROUP_ID, message_thread_id: threadId });
+        }
+    }
+    return true;
+}
+
+async function replayVisitorMessages(result, from, env, ctx) {
+    const userId = result.userId ?? from?.id;
+    if (!userId || !result.pending?.length || await env.TOPIC_MAP.get(`banned:${userId}`)) return 0;
+    let delivered = 0;
+    for (const pending of result.pending.slice(-CONFIG.PENDING_MAX_MESSAGES)) {
+        const messageId = typeof pending === "object" ? pending.message_id : pending;
+        if (!messageId) continue;
+        const forwardedKey = `forwarded:${userId}:${messageId}`;
+        if (await env.TOPIC_MAP.get(forwardedKey)) continue;
+        const msg = { ...(result.messages?.[messageId] || (typeof pending === "object" ? pending : {})), message_id: messageId, chat: { id: userId, type: "private" }, from };
+        if (await visitorSettings.checkPermissions(msg, env) && !(await filterSpamMessage(msg, env)) && await deliverVisitorMessage(msg, userId, `user:${userId}`, env, ctx)) {
+            await env.TOPIC_MAP.put(forwardedKey, "1", { expirationTtl: 3600 });
+            delivered++;
+        }
+    }
+    return delivered;
 }
 
 async function forwardToTopic(msg, userId, key, env, ctx) {
     // 并发兜底：如果已被标记为需要重新验证，直接发起验证并暂停转发/建话题
     const needsVerify = await env.TOPIC_MAP.get(`needs_verify:${userId}`);
-    if (needsVerify) {
-        await sendVerificationChallenge(userId, env, msg.message_id || null);
+    if (needsVerify && await captcha.isEnabled(env)) {
+        if (!(await captcha.start(env, userId, msg.message_id || null, msg))) {
+            await sendVerificationChallenge(userId, env, msg.message_id || null, msg);
+        }
         return;
     }
 
@@ -635,7 +701,7 @@ async function forwardToTopic(msg, userId, key, env, ctx) {
             targetChat: env.SUPERGROUP_ID,
             threadId: rec.thread_id
         });
-        return;
+        return true;
     }
 
     const res = await tgCall(env, "forwardMessage", {
@@ -732,13 +798,17 @@ async function forwardToTopic(msg, userId, key, env, ctx) {
         if (desc.includes("not enough rights")) throw new Error("机器人权限不足 (需 Manage Topics)");
 
         // 如果forwardMessage失败，尝试使用copyMessage作为降级方案
-        await tgCall(env, "copyMessage", {
+        const copied = await tgCall(env, "copyMessage", {
             chat_id: env.SUPERGROUP_ID,
             from_chat_id: userId,
             message_id: msg.message_id,
             message_thread_id: rec.thread_id
         });
+        if (!copied.ok) return false;
     }
+    ctx.waitUntil(recordDelivery(env, "received", userId, msg.message_id));
+    ctx.waitUntil(ackDelivery(env, userId, msg.message_id));
+    return true;
 }
 
 async function findTopicUser(threadId, env) {
@@ -783,35 +853,38 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
     const button = (text, action) => ({ text, callback_data: `admin:${action}` });
     let text;
     let keyboard;
-    if (page === "spam") {
-        const [disabled, keywords] = await Promise.all([env.TOPIC_MAP.get(SPAM_DISABLED_KEY), getSpamKeywords(env)]);
-        const displayed = keywords.slice(0, 30).map(keyword => `• ${keyword}`).join("\n");
-        text = [
-            `垃圾消息过滤：${disabled === "1" ? "已暂停" : "已开启"}`,
-            `关键词（${keywords.length} 条）：\n${displayed || "暂无"}${keywords.length > 30 ? "\n仅显示前 30 条" : ""}`,
-            "/spamadd 关键词 — 添加一条",
-            "/spamdel 关键词 — 删除一条",
-            "命中的私聊消息进入独立的「垃圾消息」话题。",
-        ].join("\n\n");
-        keyboard = [[button(disabled === "1" ? "启用过滤" : "暂停过滤", disabled === "1" ? "spam_on" : "spam_off")], [button("返回管理菜单", "menu")]];
-    } else {
+    if (page === "menu" || page === "topic" || page === "home") {
         const userId = await findTopicUser(msg.message_thread_id, env);
-        text = userId
-            ? "访客管理\n在本话题发送普通消息，机器人会转发给该访客。\n回复一条消息并发送 /delete，可删除那条群消息。"
-            : "机器人管理\n在访客的话题发送 /menu，可查看用户信息或处理对话。\n/cleanup 清理已删除话题的映射。";
-        keyboard = [[button("垃圾消息过滤", "spam")]];
-        if (userId) {
+        if (userId && (page === "topic" || !edit)) {
+            text = "访客管理\n在本话题发送普通消息，机器人会转发给该访客。";
             const [record, banned, verified] = await Promise.all([
                 safeGetJSON(env, `user:${userId}`), env.TOPIC_MAP.get(`banned:${userId}`), env.TOPIC_MAP.get(`verified:${userId}`),
             ]);
             const conversationAction = record?.closed ? "open" : "close";
             const banAction = banned ? "unban" : "ban";
             const verifyAction = verified === "trusted" ? "reset" : "trust";
-            keyboard.unshift(
+            keyboard = [
                 [button(TOPIC_MENU_ACTIONS.info, "info"), button(TOPIC_MENU_ACTIONS[conversationAction], conversationAction)],
                 [button(TOPIC_MENU_ACTIONS[banAction], banAction), button(TOPIC_MENU_ACTIONS[verifyAction], verifyAction)],
-            );
+                [button("⚙️打开主菜单", "menu"), button("🗑️垃圾关键词", "spam")],
+            ];
+        } else {
+            text = "菜单";
+            keyboard = ADMIN_MENU_ROWS.map(row => row.map(([label, action]) => button(label, action)));
+            if (userId) keyboard.push([button("返回访客管理", "topic")]);
         }
+    } else {
+        const [namespace, , ...segments] = page.split(":");
+        const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
+        const section = segments.join(":");
+        const menu = module
+            ? await module.page(env, section, { operatorId: msg.from?.id, threadId: msg.message_thread_id })
+            : page === "version"
+                ? { text: `版本信息\nTelegram Private Chatbot ${VERSION}\n运行环境：Cloudflare Workers`, rows: [[['返回', 'menu']]] }
+                : page === "host" ? await hostInfo(msg) : await spamMenuPage(env, page);
+        if (!menu) return;
+        text = menu.text;
+        keyboard = menu.rows.map(row => row.map(([label, action]) => button(label, action)));
     }
     if (!edit) return sendGroupReply(msg, env, text, keyboard);
     return tgCall(env, "editMessageText", {
@@ -823,23 +896,150 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
     });
 }
 
-async function handleAdminMenuCallback(query, env, ctx) {
+function hostInfo(msg) {
+    const edge = msg.workerEdge;
+    const lines = ["部署信息", "运行环境：Cloudflare Workers", "Worker 由多个边缘节点提供服务，没有独立的固定主机 IP。"];
+    if (edge?.colo) lines.push(`处理此更新的边缘节点：${edge.colo}`);
+    if (edge?.country) lines.push(`请求来源国家或地区：${edge.country}`);
+    return { text: lines.join("\n"), rows: [[['返回', 'menu']]] };
+}
+
+function spamTopicKey(env) {
+    return `spam:topic:${env.SUPERGROUP_ID}`;
+}
+
+async function keywordMenuId(keyword) {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(keyword)));
+    return Array.from(digest.slice(0, 12), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function spamMenuPage(env, page) {
+    const [disabled, keywords] = await Promise.all([env.TOPIC_MAP.get(SPAM_DISABLED_KEY), getSpamKeywords(env)]);
+    if (page.startsWith("spam:list:")) {
+        const maxPage = Math.max(1, Math.ceil(keywords.length / 10));
+        const index = Math.max(1, Math.min(maxPage, Number(page.split(":")[2]) || 1));
+        const rows = await Promise.all(keywords.slice((index - 1) * 10, index * 10).map(async word => [[`删除：${word}`, `spam:details:${await keywordMenuId(word)}`]]));
+        const movement = [];
+        if (index > 1) movement.push(["上一页", `spam:list:${index - 1}`]);
+        if (index < maxPage) movement.push(["下一页", `spam:list:${index + 1}`]);
+        if (movement.length) rows.push(movement);
+        rows.push([["返回", "spam"]]);
+        return { text: `垃圾关键词列表（${index}/${maxPage}）\n${keywords.length ? "选择一条关键词进行管理。" : "暂无关键词。"}`, rows };
+    }
+    if (page.startsWith("spam:details:")) {
+        const id = page.slice("spam:details:".length);
+        const entry = (await Promise.all(keywords.map(async word => [word, await keywordMenuId(word)]))).find(([, hash]) => id === hash);
+        return entry
+            ? { text: `垃圾关键词：${entry[0]}`, rows: [[['确认删除', `spam:delete:${id}`]], [['返回列表', 'spam:list:1']]] }
+            : { text: "该关键词已不存在。", rows: [[['返回列表', 'spam:list:1']]] };
+    }
+    if (page === "spam:reset") {
+        return { text: "将新建一个垃圾消息话题。原话题和历史消息会保留。", rows: [[['确认重置', 'spam:reset_ok'], ['取消', 'spam']]] };
+    }
+    return {
+        text: `垃圾关键词管理\n过滤状态：${disabled === "1" ? "已暂停" : "已开启"}\n关键词：${keywords.length} 条\n命中的私聊消息进入独立的垃圾话题。`,
+        rows: [
+            [["添加关键词", "spam:ask:add"], ["查看关键词", "spam:list:1"]],
+            [["重置垃圾话题", "spam:reset"], [disabled === "1" ? "启用过滤" : "暂停过滤", disabled === "1" ? "spam_on" : "spam_off"]],
+            [["返回", "menu"]],
+        ],
+    };
+}
+
+async function requestAdminInput(query, env, namespace, operation) {
     const msg = query.message;
+    const text = namespace === "spam" ? "请回复这条消息，输入一个新的垃圾关键词。发送 /cancel 退出。" : ADMIN_MODULES[namespace]?.prompt?.(operation) || "请回复这条消息完成设置。发送 /cancel 退出。";
+    const result = await tgCall(env, "sendMessage", withMessageThreadId({
+        chat_id: env.SUPERGROUP_ID,
+        text,
+        reply_markup: { force_reply: true },
+    }, msg.message_thread_id > 1 ? msg.message_thread_id : undefined));
+    if (result.ok && result.result?.message_id) {
+        await env.TOPIC_MAP.put(`menu:prompt:${env.SUPERGROUP_ID}:${result.result.message_id}`, JSON.stringify({ owner: query.from.id, namespace, operation }), { expirationTtl: 600 });
+    }
+}
+
+async function sendAdminResult(msg, env, namespace, result) {
+    if (!result) return;
+    if (result.text) {
+        const keyboard = result.rows?.map(row => row.map(([text, action]) => ({ text, callback_data: `admin:${action}` })));
+        await sendGroupReply(msg, env, result.text, keyboard);
+    }
+    if (result.next) {
+        await requestAdminInput({ message: msg, from: msg.from }, env, namespace, result.next);
+        return;
+    }
+    const section = result.section || result.page;
+    if (section) await showAdminMenu(msg, env, `${namespace}:page:${section}`);
+}
+
+async function consumeAdminInput(msg, env, ctx) {
+    const replyId = msg.reply_to_message?.message_id;
+    if (!replyId) return false;
+    const key = `menu:prompt:${env.SUPERGROUP_ID}:${replyId}`;
+    const prompt = await safeGetJSON(env, key, null);
+    if (!prompt) return false;
+    if (prompt.owner !== msg.from.id || adminPromptsInFlight.has(key)) return true;
+    adminPromptsInFlight.add(key);
+    try {
+        await env.TOPIC_MAP.delete(key);
+        const command = msg.text?.startsWith("/") ? await parseGroupCommand(msg.text.trim(), env) : null;
+        if (command?.name === "cancel") {
+            await sendGroupReply(msg, env, "已取消操作。");
+        } else if (prompt.namespace === "spam") {
+            await handleSpamCommand(msg, env, { name: "spamadd", argument: msg.text || "" });
+        } else {
+            const result = await ADMIN_MODULES[prompt.namespace]?.apply(env, prompt.operation, msg, { operatorId: msg.from.id, threadId: msg.message_thread_id, ctx });
+            await sendAdminResult(msg, env, prompt.namespace, result);
+        }
+    } finally {
+        adminPromptsInFlight.delete(key);
+    }
+    return true;
+}
+
+async function handleAdminMenuCallback(query, env, ctx) {
+    const msg = { ...query.message, from: query.from, workerEdge: query.workerEdge };
     if (String(msg?.chat?.id) !== env.SUPERGROUP_ID || !query.from?.id || !(await isAdminUser(env, query.from.id))) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id, text: "此菜单仅供管理群管理员使用。", show_alert: true });
         return;
     }
     const action = query.data.slice("admin:".length);
     await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id });
-    if (action === "menu" || action === "spam") {
+    const [namespace, type, ...segments] = action.split(":");
+    const operation = segments.join(":");
+    const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
+    if (type === "ask" && (module || namespace === "spam")) {
+        await requestAdminInput(query, env, namespace, operation);
+    } else if (type === "set" && module) {
+        const result = await module.apply(env, operation, undefined, { operatorId: query.from.id, threadId: msg.message_thread_id, messageId: msg.message_id, ctx });
+        await sendAdminResult(msg, env, namespace, result);
+    } else if ((module && type === "page") || ["menu", "home", "topic", "spam", "version", "host", "spam:reset"].includes(action) || /^spam:(list|details):/.test(action)) {
         await showAdminMenu(msg, env, action, true);
+    } else if (namespace === "terminate") {
+        const userId = Number(type);
+        const threadId = Number(operation);
+        if (Number.isSafeInteger(userId) && userId > 0 && Number.isSafeInteger(threadId) && threadId > 1) {
+            await terminateTopic(msg, env, userId, threadId);
+        }
+    } else if (action === "spam:reset_ok") {
+        const previous = Number(await env.TOPIC_MAP.get(spamTopicKey(env)));
+        const topic = await getSpamTopic(env, previous);
+        await sendGroupReply(msg, env, `垃圾话题已更新。新话题 ID：${topic}`);
+        await showAdminMenu(msg, env, "spam", true);
+    } else if (action.startsWith("spam:delete:")) {
+        const id = action.slice("spam:delete:".length);
+        const keywords = await getSpamKeywords(env);
+        const entry = (await Promise.all(keywords.map(async word => [word, await keywordMenuId(word)]))).find(([, hash]) => hash === id);
+        if (entry) await handleSpamCommand(msg, env, { name: "spamdel", argument: entry[0] });
+        await showAdminMenu(msg, env, "spam:list:1", true);
     } else if (action === "spam_on" || action === "spam_off") {
         if (action === "spam_on") await env.TOPIC_MAP.delete(SPAM_DISABLED_KEY);
         else await env.TOPIC_MAP.put(SPAM_DISABLED_KEY, "1");
         await showAdminMenu(msg, env, "spam", true);
     } else if (Object.hasOwn(TOPIC_MENU_ACTIONS, action)) {
         await handleAdminReply({ ...msg, from: query.from, text: `/${action}` }, env, ctx);
-        if (action !== "info") await showAdminMenu(msg, env, "menu", true);
+        if (action !== "info") await showAdminMenu(msg, env, "topic", true);
     }
 }
 
@@ -852,13 +1052,19 @@ async function handleAdminReply(msg, env, ctx) {
   if (!senderId || !(await isAdminUser(env, senderId))) {
       return;
   }
+  if (await consumeAdminInput(msg, env, ctx)) return;
 
   let text = originalText;
+  let command;
   if (originalText.startsWith("/")) {
-      const command = await parseGroupCommand(originalText, env);
+      command = await parseGroupCommand(originalText, env);
       if (!command) return;
       if (command.name === "menu" || command.name === "help") {
-          await showAdminMenu(msg, env);
+          await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
+          return;
+      }
+      if (command.name === "stats" && !command.argument) {
+          await sendGroupReply(msg, env, await statsReport(env));
           return;
       }
       if (command.name === "spam" || command.name === "spamadd" || command.name === "spamdel") {
@@ -875,7 +1081,23 @@ async function handleAdminReply(msg, env, ctx) {
           await sendGroupReply(msg, env, result.ok ? "已删除所回复的群消息。" : "这条消息无法删除，请检查权限和消息发送时间。");
           return;
       }
-      if (command.argument || (command.name !== "cleanup" && !Object.hasOwn(TOPIC_MENU_ACTIONS, command.name))) {
+      const visitorCommands = ["permissions", "allow", "disallow", "resetpermissions", "r", "setnote", "getnote", "verify", "refresh"];
+      if (command.name === "unban" && command.argument) {
+          const result = await management.apply(env, `unban:${command.argument}`, undefined, { operatorId: senderId, threadId });
+          await sendAdminResult(msg, env, "manage", result);
+          return;
+      }
+      if (command.name === "terminate") {
+          const target = command.argument ? Number(command.argument) : await findTopicUser(threadId, env);
+          const record = Number.isSafeInteger(target) && target > 0 ? await safeGetJSON(env, `user:${target}`, null) : null;
+          if (!record?.thread_id) {
+              await sendGroupReply(msg, env, "请在访客话题内发送 /terminate，或指定现有访客的用户 ID。");
+              return;
+          }
+          await sendGroupReply(msg, env, `确认结束用户 ${target} 的对话并删除话题？`, [[{ text: "确认结束", callback_data: `admin:terminate:${target}:${record.thread_id}` }, { text: "取消", callback_data: "admin:menu" }]]);
+          return;
+      }
+      if (!visitorCommands.includes(command.name) && (command.argument || (command.name !== "cleanup" && !Object.hasOwn(TOPIC_MENU_ACTIONS, command.name)))) {
           await sendGroupReply(msg, env, "这条指令无法执行。发送 /menu 查看可用操作。");
           return;
       }
@@ -899,6 +1121,47 @@ async function handleAdminReply(msg, env, ctx) {
   }
 
   // --- 指令区域 ---
+
+  if (["permissions", "allow", "disallow", "resetpermissions"].includes(command?.name)) {
+      const result = await visitorSettings.handlePermissionCommand(command, msg, userId, env);
+      if (result) await sendGroupReply(msg, env, result);
+      return;
+  }
+  if (command?.name === "r") {
+      const result = await management.handleTemplate(command, userId, env);
+      if (result?.text) await sendGroupReply(msg, env, result.text);
+      return;
+  }
+  if (command?.name === "setnote" || command?.name === "getnote") {
+      const key = `visitor:note:${userId}`;
+      if (command.name === "setnote") {
+          if (command.argument.length > 1000) {
+              await sendGroupReply(msg, env, "话题备注最多 1000 个字符。");
+              return;
+          }
+          if (command.argument) await env.TOPIC_MAP.put(key, command.argument);
+          else await env.TOPIC_MAP.delete(key);
+          await sendGroupReply(msg, env, command.argument ? "话题备注已保存。" : "话题备注已清除。");
+      } else {
+          await sendGroupReply(msg, env, `话题备注：${await env.TOPIC_MAP.get(key) || "暂无"}`);
+      }
+      return;
+  }
+  if (command?.name === "verify") {
+      const setting = command.argument.toLowerCase();
+      if (setting === "true" || setting === "false") {
+          if (setting === "true") {
+              await captcha.saveVerified(env, userId);
+              await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
+          } else {
+              await env.TOPIC_MAP.delete(`verified:${userId}`);
+          }
+          await sendGroupReply(msg, env, setting === "true" ? "已将用户标记为通过验证。" : "已撤销用户的验证状态。");
+      } else {
+          await sendGroupReply(msg, env, "用法：/verify true 或 /verify false。");
+      }
+      return;
+  }
 
   if (text === "/close") {
       const key = `user:${userId}`;
@@ -949,14 +1212,23 @@ async function handleAdminReply(msg, env, ctx) {
       return;
   }
 
-  if (text === "/info") {
+  if (text === "/info" || command?.name === "refresh") {
       const userKey = `user:${userId}`;
       const userRec = await safeGetJSON(env, userKey, null);
-      const verifyStatus = await env.TOPIC_MAP.get(`verified:${userId}`);
-      const banStatus = await env.TOPIC_MAP.get(`banned:${userId}`);
+      const [verifyStatus, banStatus, note, tag] = await Promise.all([
+          captcha.isVerified(env, userId), env.TOPIC_MAP.get(`banned:${userId}`),
+          env.TOPIC_MAP.get(`visitor:note:${userId}`), env.TOPIC_MAP.get(`visitor:tag:${userId}`),
+      ]);
 
-      const info = `👤 **用户信息**\nUID: \`${userId}\`\nTopic ID: \`${threadId}\`\n话题标题: ${userRec?.title || "未知"}\n验证状态: ${verifyStatus ? (verifyStatus === 'trusted' ? '🌟 永久信任' : '✅ 已验证') : '❌ 未验证'}\n封禁状态: ${banStatus ? '🚫 已封禁' : '✅ 正常'}\nLink: [点击私聊](tg://user?id=${userId})`;
-      await tgCall(env, "sendMessage", { chat_id: env.SUPERGROUP_ID, message_thread_id: threadId, text: info, parse_mode: "Markdown" });
+      const info = [
+          "👤 用户信息", `UID: ${userId}`, `Topic ID: ${threadId}`, `话题标题：${userRec?.title || "未知"}`,
+          `验证状态：${verifyStatus ? "已验证" : "未验证"}`, `封禁状态：${banStatus ? "已封禁" : "正常"}`,
+          `首次联系：${userRec?.createdAt || "未知"}`, `标签：${tag ? `#${tag}` : "暂无"}`, `备注：${note || "暂无"}`,
+      ].join("\n");
+      const sent = await sendGroupReply(msg, env, info);
+      if (command?.name === "refresh" && sent.ok && sent.result?.message_id) {
+          await tgCall(env, "pinChatMessage", { chat_id: env.SUPERGROUP_ID, message_id: sent.result.message_id, disable_notification: true });
+      }
       return;
   }
 
@@ -965,7 +1237,11 @@ async function handleAdminReply(msg, env, ctx) {
     await handleMediaGroup(msg, env, ctx, { direction: "t2p", targetChat: userId, threadId: undefined });
     return;
   }
-  await tgCall(env, "copyMessage", { chat_id: userId, from_chat_id: env.SUPERGROUP_ID, message_id: msg.message_id });
+  const sent = await tgCall(env, "copyMessage", { chat_id: userId, from_chat_id: env.SUPERGROUP_ID, message_id: msg.message_id });
+  if (sent.ok) {
+      ctx.waitUntil(recordDelivery(env, "sent", userId, msg.message_id));
+      ctx.waitUntil(ackDelivery(env, env.SUPERGROUP_ID, msg.message_id));
+  }
 }
 
 // ---------------- 私聊垃圾消息过滤 ----------------
@@ -1015,7 +1291,7 @@ async function handleSpamCommand(msg, env, { name, argument }) {
 }
 
 async function getSpamTopic(env, staleThreadId) {
-    const key = `spam:topic:${env.SUPERGROUP_ID}`;
+    const key = spamTopicKey(env);
     let pending = spamTopicInFlight.get(key);
     if (!pending) {
         pending = (async () => {
@@ -1077,9 +1353,72 @@ async function filterSpamMessage(msg, env) {
     return true;
 }
 
+async function terminateTopic(msg, env, userId, threadId) {
+    const key = `user:${userId}`;
+    const record = await safeGetJSON(env, key, null);
+    if (Number(record?.thread_id) !== threadId) {
+        await sendGroupReply(msg, env, "对话已变更，请重新打开确认菜单。");
+        return;
+    }
+    const deletion = await tgCall(env, "deleteForumTopic", { chat_id: env.SUPERGROUP_ID, message_thread_id: threadId });
+    if (!deletion.ok && !isTopicMissingOrDeleted(deletion.description)) {
+        await sendGroupReply(msg, env, "无法删除这个访客话题，请检查机器人的管理权限。");
+        return;
+    }
+    await Promise.all([key, `thread:${threadId}`, `thread_ok:${threadId}`, `retry:${userId}`].map(item => env.TOPIC_MAP.delete(item)));
+    threadHealthCache.delete(threadId);
+    await sendGroupReply({}, env, `已结束用户 ${userId} 的对话。`);
+}
+
+async function statisticsDay(env) {
+    const timeZone = await visitorSettings.getTimezone(env);
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts();
+    const date = Object.fromEntries(parts.map(part => [part.type, part.value]));
+    return `${date.year}-${date.month}-${date.day}`;
+}
+
+async function recordDelivery(env, direction, userId, messageId) {
+    try {
+        const date = await statisticsDay(env);
+        await env.TOPIC_MAP.put(`stats:${date}:${direction}:${userId}:${messageId}`, "1", { expirationTtl: 172800 });
+    } catch {
+        Logger.warn("delivery_statistics_unavailable");
+    }
+}
+
+async function ackDelivery(env, chatId, messageId) {
+    try {
+        const base = { chat_id: chatId, message_id: messageId };
+        const result = await tgCall(env, "setMessageReaction", { ...base, reaction: [{ type: "emoji", emoji: "❤" }] }, 4000);
+        if (!result.ok) return;
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        await tgCall(env, "setMessageReaction", { ...base, reaction: [] }, 4000);
+    } catch {
+        Logger.debug("message_reaction_unavailable");
+    }
+}
+
+async function statsReport(env) {
+    const today = await statisticsDay(env);
+    const receivedPrefix = `stats:${today}:received:`;
+    const [users, verified, banned, received, sent, media] = await Promise.all([
+        getAllKeys(env, "user:"), getAllKeys(env, "verified:"), getAllKeys(env, "banned:"),
+        getAllKeys(env, receivedPrefix), getAllKeys(env, `stats:${today}:sent:`), getAllKeys(env, "mg:"),
+    ]);
+    const active = new Set(received.map(({ name }) => name.slice(receivedPrefix.length).split(":")[0]));
+    const newUsers = users.filter(({ metadata }) => metadata?.createdDay === today).length;
+    return ["机器人统计", `访客 ${users.length} 位`, `今日新增 ${newUsers} 位，活跃 ${active.size} 位`,
+        `今日收到 ${received.length} 条，回复 ${sent.length} 条`, `验证记录 ${verified.length} 条，封禁 ${banned.length} 位`, `待发送媒体组 ${media.length} 个`].join("\n");
+}
+
 // ---------------- 验证模块 (纯本地) ----------------
 
-async function sendVerificationChallenge(userId, env, pendingMsgId) {
+function pendingMessageData(msg) {
+    if (!msg) return {};
+    return { text: msg.text, caption: msg.caption };
+}
+
+async function sendVerificationChallenge(userId, env, pendingMsgId, originalMessage) {
     // 【修复 #1】检查是否已有进行中的验证
     const existingChallenge = await env.TOPIC_MAP.get(`user_challenge:${userId}`);
     if (existingChallenge) {
@@ -1105,6 +1444,8 @@ async function sendVerificationChallenge(userId, env, pendingMsgId) {
                         pendingIds = pendingIds.slice(pendingIds.length - CONFIG.PENDING_MAX_MESSAGES);
                     }
                     state.pending_ids = pendingIds;
+                    const messages = { ...state.messages, [pendingMsgId]: pendingMessageData(originalMessage) };
+                    state.messages = Object.fromEntries(pendingIds.flatMap(id => messages[id] ? [[id, messages[id]]] : []));
                     delete state.pending;
                     await env.TOPIC_MAP.put(chalKey, JSON.stringify(state), { expirationTtl: CONFIG.VERIFY_EXPIRE_SECONDS });
                 }
@@ -1142,6 +1483,7 @@ async function sendVerificationChallenge(userId, env, pendingMsgId) {
         answerIndex: answerIndex,      // 存储索引
         options: challenge.options,     // 存储完整选项列表
         pending_ids: pendingMsgId ? [pendingMsgId] : [],
+        messages: pendingMsgId ? { [pendingMsgId]: pendingMessageData(originalMessage) } : {},
         userId: userId                  // 添加用户ID验证
     };
 
@@ -1242,9 +1584,7 @@ async function handleCallbackQuery(query, env, ctx) {
                 selectedOption: state.options[selectedIndex]
             });
 
-            // 30天有效期 - 使用配置常量
-            await env.TOPIC_MAP.put(`verified:${userId}`, "1", { expirationTtl: CONFIG.VERIFIED_EXPIRE_SECONDS });
-            await env.TOPIC_MAP.delete(`needs_verify:${userId}`);
+            await captcha.saveVerified(env, userId);
 
             // 【修复 #1】清理所有相关挑战
             await env.TOPIC_MAP.delete(`chal:${verifyId}`);
@@ -1283,14 +1623,16 @@ async function handleCallbackQuery(query, env, ctx) {
                         }
 
                         const fakeMsg = {
+                            ...state.messages?.[pendingId],
                             message_id: pendingId,
                             chat: { id: userId, type: "private" },
                             from: query.from,
                         };
 
-                        await forwardToTopic(fakeMsg, userId, `user:${userId}`, env, ctx);
-                        await env.TOPIC_MAP.put(forwardedKey, "1", { expirationTtl: 3600 });
-                        forwardedCount++;
+                        if (await visitorSettings.checkPermissions(fakeMsg, env) && !(await filterSpamMessage(fakeMsg, env)) && await deliverVisitorMessage(fakeMsg, userId, `user:${userId}`, env, ctx)) {
+                            await env.TOPIC_MAP.put(forwardedKey, "1", { expirationTtl: 3600 });
+                            forwardedCount++;
+                        }
                     }
 
                     if (forwardedCount > 0) {
@@ -1517,8 +1859,8 @@ async function createTopic(from, key, env, userId) {
     if (!env.SUPERGROUP_ID.toString().startsWith("-100")) throw new Error("SUPERGROUP_ID必须以-100开头");
     const res = await tgCall(env, "createForumTopic", { chat_id: env.SUPERGROUP_ID, name: title });
     if (!res.ok) throw new Error(`创建话题失败: ${res.description}`);
-    const rec = { thread_id: res.result.message_thread_id, title, closed: false };
-    await env.TOPIC_MAP.put(key, JSON.stringify(rec));
+    const rec = { thread_id: res.result.message_thread_id, title, closed: false, createdAt: new Date().toISOString() };
+    await env.TOPIC_MAP.put(key, JSON.stringify(rec), { metadata: { createdDay: await statisticsDay(env) } });
     if (userId) {
         await env.TOPIC_MAP.put(`thread:${rec.thread_id}`, String(userId));
     }

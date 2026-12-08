@@ -1,0 +1,24 @@
+{
+  "name": "@xiaobai9999/telegram-private-chatbot",
+  "version": "5.4.0",
+  "description": "Telegram private-message forwarding bot for Cloudflare Workers",
+  "type": "module",
+  "main": "worker.js",
+  "license": "MIT",
+  "author": "xiaobai9999",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xiaobai9999/telegram_private_chatbot.git"
+  },
+  "files": [
+    "worker.js",
+    "captcha.js",
+    "user-management.js",
+    "visitor-settings.js",
+    "wrangler.toml",
+    "README_EN.md"
+  ],
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  }
+}

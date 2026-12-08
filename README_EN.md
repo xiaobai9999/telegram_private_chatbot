@@ -1,7 +1,7 @@
-# 🛡️ TeleGuard (v4.0)
+# Telegram Private Chatbot (v5.4.0)
 
-[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/jikssha/telegram_private_chatbot)
-![GitHub stars](https://img.shields.io/github/stars/jikssha/telegram_private_chatbot?style=social)
+[![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
+![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 [![Telegram](https://img.shields.io/badge/Telegram-DM-blue?style=social&logo=telegram)](https://t.me/vaghr_wegram_bot)
 
@@ -12,6 +12,8 @@
 Deploy a free, enterprise-grade customer service system utilizing Cloudflare's powerful edge computing network without purchasing any servers.
 
 ---
+
+This fork is maintained by [xiaobai9999](https://github.com/xiaobai9999). See [releases](https://github.com/xiaobai9999/telegram_private_chatbot/releases) for published versions. Thanks to the [upstream project](https://github.com/jikssha/telegram_private_chatbot) and [BetterForward](https://github.com/SideCloudGroup/BetterForward).
 
 ## 📑 Table of Contents
 
@@ -58,6 +60,12 @@ Version 4.0 removes all unstable external API dependencies, focusing on **extrem
 
 ---
 
+### Admin Menu and Spam Filtering
+
+Send `/help` in General or `/menu` inside a visitor topic. The main menu offers automatic replies, the default welcome message, bans, spam keywords, blocked-user replies, permissions, templates, CAPTCHA, time zone settings, broadcasts, Cloudflare deployment information and the running version.
+
+Spam rules match private messages, media captions and text-link destinations. Matches go to a separate Telegram topic. Add or remove a rule from the spam menu, or use `/spamadd keyword` and `/spamdel keyword`. Enable TGuard by configuring `TGUARD_API_URL` and the `TGUARD_API_KEY` Cloudflare secret.
+
 ## 🚀 Deployment Tutorial
 
 ### Prerequisites
@@ -94,13 +102,13 @@ This is the simplest automated deployment method. Cloudflare will automatically 
 
 ### Method 2: Manual Deployment (Simple & Direct)
 
-If you don't want to link GitHub, you can copy the code directly.
+You can also deploy the repository from a local checkout using Wrangler.
 
 1.  Log in to [Cloudflare Dashboard](https://dash.cloudflare.com/).
 2.  Go to **Workers & Pages** -> **Create Application** -> **Create Worker**, start from `Hello World`.
 3.  Name your Worker and click **Deploy**.
-4.  Click **Edit code**, copy and paste all code from `worker.js` in this project, overwriting the original code.
-5.  Click **Deploy** in the top right corner.
+4.  Download or clone the whole repository, set `name` in `wrangler.toml` to your Worker name, and run `npx wrangler login`.
+5.  From the repository root, run `npx wrangler deploy --keep-vars` to deploy `worker.js` along with its modules.
 6.  **Configure KV & Variables**:
     * Go to **Settings** -> **Variables**.
     * Add KV Binding: Variable name `TOPIC_MAP`, bind to a KV database.
@@ -149,7 +157,7 @@ A: Please ensure: 1. Group ID is correct (starts with -100); 2. Topics are enabl
 
 ## 📈 Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=jikssha/telegram_private_chatbot&type=Date)](https://star-history.com/#jikssha/telegram_private_chatbot&Date)
+[![Star History Chart](https://api.star-history.com/svg?repos=xiaobai9999/telegram_private_chatbot&type=Date)](https://star-history.com/#xiaobai9999/telegram_private_chatbot&Date)
 
 ---
 **If this project helps you, please give it a Star ⭐️!**
