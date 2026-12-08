@@ -1,4 +1,4 @@
-# Telegram Private Chatbot (v5.4.7)
+# Telegram Private Chatbot (v5.4.8)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -66,7 +66,7 @@ Version 4.0 removes all unstable external API dependencies, focusing on **extrem
 
 ### Admin Menu and Spam Filtering
 
-Send `/help` or a single `/` in any admin group topic to open the main menu. Use `/menu` inside a visitor topic for actions specific to that visitor. Opening the menu registers the `/help` suggestion for administrators of this group. Telegram may append `@botname` to a selected group command.
+Send `/help` or a single `/` in any admin group topic to open the main menu. The first `/help` in a topic also adds a `/help` button to the chat keyboard. Use `/help keyboard` to show it again. Use `/menu` inside a visitor topic for actions specific to that visitor. Telegram may append `@botname` when selecting a group command from its suggestions.
 
 Visitor Management opens a single-column action menu in the current visitor topic. In other topics it opens the visitor directory, which shows verification, ban, and conversation status and links to each visitor's topic.
 

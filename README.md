@@ -1,4 +1,4 @@
-# 🤖 Telegram Private Chatbot (v5.4.7)
+# 🤖 Telegram Private Chatbot (v5.4.8)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -86,7 +86,7 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 | `/menu` | 打开菜单。在访客话题中显示当前访客的操作。 | 在管理群的常规或访客话题使用。 |
 | `/delete` | 删除所回复的群消息。 | 先回复目标消息，再发送指令。 |
 
-管理员在管理群首次打开主菜单时，机器人会为本群管理员登记 `/help` 命令提示。Telegram 可能会给点选的群命令附上 `@机器人用户名`，机器人支持这种写法。
+在话题中首次发送 `/help` 后，可以点击输入框旁的键盘图标，再点 `/help` 直接打开主菜单。发送 `/help keyboard` 可以重新显示快捷键。Telegram 的群指令下拉仍可能附上 `@机器人用户名`。
 
 ### 垃圾消息过滤
 
