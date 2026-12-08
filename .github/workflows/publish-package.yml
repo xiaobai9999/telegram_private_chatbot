@@ -32,8 +32,8 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           if ! gh release view "v$version" >/dev/null 2>&1; then
             gh release create "v$version" --target "$GITHUB_SHA" --title "Telegram Private Chatbot v$version" --notes-file - <<'NOTES'
-          - 验证码设置可选择原项目题库，并在机器人私聊测试当前验证码。
-          - 精简访客菜单说明，去除访客私聊消息的自动爱心反应。
+          - 修复验证有效期等管理设置自动打开回复框的问题。需要输入时，在机器人提示上手动选择「回复」。
+          - 取消、提交或返回菜单都会结束当前设置输入。
           NOTES
           fi
   publish:
