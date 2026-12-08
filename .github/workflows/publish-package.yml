@@ -32,9 +32,9 @@ jobs:
           version="$(node -p 'require("./package.json").version')"
           if ! gh release view "v$version" >/dev/null 2>&1; then
             gh release create "v$version" --target "$GITHUB_SHA" --title "Telegram Private Chatbot v$version" --notes-file - <<'NOTES'
-          - 管理群恢复使用 Telegram 原生的 `/help@机器人用户名` 命令提示，移除自定义 `/help` 键盘。
-          - 此前启用过自定义键盘的管理员，下次在原话题打开菜单时会自动关闭旧键盘。
-          - 重写中英文 README，补全 GitHub 一键部署、Webhook 设置和管理员操作说明。
+          - 管理群的 Telegram 原生下拉列表已补齐 README 中的 16 条管理员指令。
+          - 更新后在管理群发送一次 `/help`，再输入 `/` 查看命令。点选时会带上 `@机器人用户名`。
+          - `/spamadd`、`/spamdel` 和 `/r` 的提示包含参数用法。单独发送 `/` 仍可打开主菜单。
           NOTES
           fi
   publish:
