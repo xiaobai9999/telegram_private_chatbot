@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.8";
+const VERSION = "5.4.9";
 const CAPTCHA_TEST_START = "captcha_test";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt, legacyChallenge });
 const management = createUserManagement({ tgCall });
@@ -903,28 +903,28 @@ function sendGroupReply(msg, env, text, keyboard) {
     }, threadId));
 }
 
-async function ensurePlainHelpKeyboard(msg, env, refresh = false) {
+async function removeLegacyHelpKeyboard(msg, env) {
     if (msg.sender_chat || msg.from.is_bot || !Number.isSafeInteger(msg.message_id)) return;
     const threadId = msg.message_thread_id > 1 ? msg.message_thread_id : undefined;
     const botId = env.BOT_TOKEN.split(":", 1)[0];
     const key = `ui:help-keyboard:v1:${botId}:${env.SUPERGROUP_ID}:${threadId ?? 1}:${msg.from.id}`;
     if (groupHelpSyncInFlight.has(key)) return;
     const pending = (async () => {
-        if (!refresh && await env.TOPIC_MAP.get(key)) return;
+        if (!await env.TOPIC_MAP.get(key)) return;
         const result = await tgCall(env, "sendMessage", withMessageThreadId({
             chat_id: env.SUPERGROUP_ID,
-            text: "点输入框旁的键盘按钮，选择 /help 打开主菜单。",
+            text: "已关闭旧版自定义键盘。",
             reply_parameters: { message_id: msg.message_id },
-            reply_markup: { keyboard: [[{ text: "/help" }]], resize_keyboard: true, selective: true },
+            reply_markup: { remove_keyboard: true, selective: true },
         }, threadId), 3500);
-        if (result.ok) await env.TOPIC_MAP.put(key, "1");
-        else Logger.warn("telegram_help_keyboard_setup_failed");
+        if (result.ok) await env.TOPIC_MAP.delete(key);
+        else Logger.warn("telegram_legacy_help_keyboard_removal_failed");
     })();
     groupHelpSyncInFlight.set(key, pending);
     try {
         await pending;
     } catch (error) {
-        Logger.warn("telegram_help_keyboard_setup_failed", { type: error?.name });
+        Logger.warn("telegram_legacy_help_keyboard_removal_failed", { type: error?.name });
     } finally {
         groupHelpSyncInFlight.delete(key);
     }
@@ -1281,7 +1281,7 @@ async function handleAdminReply(msg, env, ctx) {
       if (command.name === "menu" || command.name === "help") {
           await closeAdminPrompt(msg, env);
           ctx.waitUntil(ensureGroupHelp(env, msg.from));
-          if (command.name === "help") await ensurePlainHelpKeyboard(msg, env, command.argument === "keyboard");
+          await removeLegacyHelpKeyboard(msg, env);
           await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
           return;
       }
