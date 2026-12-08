@@ -1,4 +1,4 @@
-# 🤖 Telegram Private Chatbot (v5.4.6)
+# 🤖 Telegram Private Chatbot (v5.4.7)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -82,11 +82,11 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 | `/reset` | **重置验证**<br>强制清除该用户的验证状态，下次需重新验证。 | 测试验证流程，或怀疑账号被盗。 |
 | `/info` | **查看信息**<br>显示当前用户的 UID、话题 ID 和链接。 | 查询用户资料。 |
 | `/cleanup` | **批量清理**<br>扫描并清理已删除话题的用户数据。 | 清理失效用户。 |
-| `/help` | 打开主菜单。 | 在管理群的任意话题使用。 |
+| `/help` 或 `/` | 打开主菜单。 | 在管理群的任意话题使用。 |
 | `/menu` | 打开菜单。在访客话题中显示当前访客的操作。 | 在管理群的常规或访客话题使用。 |
 | `/delete` | 删除所回复的群消息。 | 先回复目标消息，再发送指令。 |
 
-更新后，管理员在管理群发送一次 `/help`，机器人会清理 Telegram 群里的命令建议。输入 `/help` 即可打开菜单，带 `@机器人用户名` 的旧命令也可以使用。
+管理员在管理群首次打开主菜单时，机器人会为本群管理员登记 `/help` 命令提示。Telegram 可能会给点选的群命令附上 `@机器人用户名`，机器人支持这种写法。
 
 ### 垃圾消息过滤
 

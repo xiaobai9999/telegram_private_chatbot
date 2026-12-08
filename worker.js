@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.6";
+const VERSION = "5.4.7";
 const CAPTCHA_TEST_START = "captcha_test";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt, legacyChallenge });
 const management = createUserManagement({ tgCall });
@@ -24,7 +24,7 @@ const REMOVED_ANNOUNCEMENT_PROMPTS = new Set([
 ]);
 const ADMIN_MODULES = { cap: captcha, manage: management, vis: visitorSettings };
 const adminPromptOperations = new Map();
-const commandCleanupInFlight = new Map();
+const groupHelpSyncInFlight = new Map();
 const ADMIN_PROMPT_TTL_SECONDS = 600;
 const ADMIN_INPUT_TITLE = "⚙️ 设置输入\n\n";
 
@@ -858,59 +858,38 @@ async function parseGroupCommand(text, env) {
     return { name: name.toLowerCase(), argument: argument.trim() };
 }
 
-async function clearCommandScopeOnce(env, key, operation) {
-    const previous = commandCleanupInFlight.get(key);
+async function registerGroupHelp(env, chatId, languageCode) {
+    const botId = env.BOT_TOKEN.split(":", 1)[0];
+    const key = `ui:admin-help:v1:${botId}:${chatId}:${languageCode}`;
+    const previous = groupHelpSyncInFlight.get(key);
     if (previous) return previous;
     const pending = (async () => {
         if (await env.TOPIC_MAP.get(key)) return;
-        if (await operation()) await env.TOPIC_MAP.put(key, "1");
-        else Logger.warn("telegram_command_suggestions_cleanup_incomplete");
+        const description = languageCode && languageCode !== "zh" ? "Open the admin menu" : "打开主菜单";
+        const result = await tgCall(env, "setMyCommands", {
+            commands: [{ command: "help", description }],
+            scope: { type: "chat_administrators", chat_id: chatId },
+            ...(languageCode && { language_code: languageCode }),
+        });
+        if (result.ok) await env.TOPIC_MAP.put(key, "1");
+        else Logger.warn("telegram_admin_help_registration_failed", { languageCode });
     })();
-    commandCleanupInFlight.set(key, pending);
+    groupHelpSyncInFlight.set(key, pending);
     try {
         await pending;
     } finally {
-        commandCleanupInFlight.delete(key);
+        groupHelpSyncInFlight.delete(key);
     }
 }
 
-async function hideGroupCommandSuggestions(env, admin) {
+async function ensureGroupHelp(env, admin) {
     try {
-        const botId = env.BOT_TOKEN.split(":", 1)[0];
         const chatId = Number(env.SUPERGROUP_ID);
-        const keyPrefix = `ui:commands-hidden:v1:${botId}:${chatId}`;
         const language = /^[a-z]{2}(?=-|$)/i.exec(admin.language_code || "")?.[0]?.toLowerCase();
-        // Telegram checks both generic and localized command lists when the user types '/'.
         const languages = ["", ...new Set(["zh", "en", language].filter(Boolean))];
-        await Promise.all(languages.map(async code => {
-            const local = code ? { language_code: code } : {};
-            const remove = scope => tgCall(env, "deleteMyCommands", { scope, ...local });
-            await Promise.all([
-                clearCommandScopeOnce(env, `${keyPrefix}:common:${code}`, async () => {
-                    const defaultScope = { type: "default" };
-                    const privateScope = { type: "all_private_chats" };
-                    const [defaults, privateMenu] = await Promise.all([
-                        tgCall(env, "getMyCommands", { scope: defaultScope, ...local }),
-                        tgCall(env, "getMyCommands", { scope: privateScope, ...local }),
-                    ]);
-                    if (!defaults.ok || !privateMenu.ok) return false;
-                    const privateCommands = (defaults.result || []).filter(item => ["start", "help"].includes(item.command));
-                    if (privateCommands.length && !privateMenu.result?.length) {
-                        const copied = await tgCall(env, "setMyCommands", { commands: privateCommands, scope: privateScope, ...local });
-                        if (!copied.ok) return false;
-                    }
-                    const scopes = [defaultScope, { type: "all_group_chats" }, { type: "all_chat_administrators" },
-                        { type: "chat", chat_id: chatId }, { type: "chat_administrators", chat_id: chatId }];
-                    return (await Promise.all(scopes.map(remove))).every(response => response.ok);
-                }),
-                clearCommandScopeOnce(env, `${keyPrefix}:member:${admin.id}:${code}`, async () => {
-                    const response = await remove({ type: "chat_member", chat_id: chatId, user_id: admin.id });
-                    return response.ok;
-                }),
-            ]);
-        }));
+        await Promise.all(languages.map(code => registerGroupHelp(env, chatId, code)));
     } catch (error) {
-        Logger.warn("telegram_command_suggestions_cleanup_failed", { type: error?.name });
+        Logger.warn("telegram_admin_help_sync_failed", { type: error?.name });
     }
 }
 
@@ -1203,6 +1182,7 @@ async function handleAdminMenuCallback(query, env, ctx) {
     const menuAction = query.data.slice("admin:".length);
     const action = menuAction === "visitors:list:1" && msg.text === "主菜单" ? "visitor" : menuAction;
     await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id });
+    if (action === "home" || action === "menu") ctx.waitUntil(ensureGroupHelp(env, query.from));
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
     const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
@@ -1264,7 +1244,8 @@ async function handleAdminReply(msg, env, ctx) {
   if (!senderId || !(await isAdminUser(env, senderId))) {
       return;
   }
-  const command = originalText.startsWith("/") ? await parseGroupCommand(originalText, env) : null;
+  const command = originalText === "/" ? { name: "help", argument: "" }
+      : originalText.startsWith("/") ? await parseGroupCommand(originalText, env) : null;
   if (await consumeAdminInput(msg, env, ctx, command)) return;
 
   let text = originalText;
@@ -1272,9 +1253,7 @@ async function handleAdminReply(msg, env, ctx) {
       if (!command) return;
       if (command.name === "menu" || command.name === "help") {
           await closeAdminPrompt(msg, env);
-          if (env.HIDE_GROUP_COMMAND_SUGGESTIONS === "1") {
-              ctx.waitUntil(hideGroupCommandSuggestions(env, msg.from));
-          }
+          ctx.waitUntil(ensureGroupHelp(env, msg.from));
           await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
           return;
       }
