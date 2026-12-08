@@ -6,11 +6,12 @@
 
 Let visitors message a Telegram bot privately while administrators reply from a management group. Each visitor gets a separate Telegram topic. Cloudflare Workers runs the bot, and Workers KV stores topic mappings and settings.
 
-## What's new in v5.4.9
+## What's new in v5.4.10
 
-- Use Telegram's native command suggestions. Administrators can type `/` and select `/help@botname`, or send `/help` or a single `/` to open the main menu.
+- Telegram's native suggestions now include all 16 administrator commands listed below. After updating, send `/help` once and type `/` to see the list. Telegram appends the bot's username when you select a command.
+- The descriptions for `/spamadd`, `/spamdel`, and `/r` show how to pass arguments. Send `/help` or a single `/` to open the main menu.
 - If an older version added a custom `/help` keyboard, send `/help` once in the original topic to dismiss it.
-- Updated the deployment, webhook, and administrator instructions. [Release history](https://github.com/xiaobai9999/telegram_private_chatbot/releases)
+- Find deployment, webhook, and administrator instructions below. [Release history](https://github.com/xiaobai9999/telegram_private_chatbot/releases)
 
 ## Reply to visitors
 

@@ -6,11 +6,12 @@
 
 访客私聊机器人后，管理员可以在 Telegram 管理群里回复。机器人为每位访客创建独立话题，并在私聊和话题之间转发消息。Cloudflare Workers 运行机器人，Workers KV 保存话题映射和设置。
 
-## v5.4.9 更新
+## v5.4.10 更新
 
-- 恢复 Telegram 原生命令提示。管理员输入 `/` 后，可选择 `/help@机器人用户名` 打开主菜单。直接发送 `/help` 或单独发送 `/` 也能打开。
+- 管理群的 Telegram 原生命令提示已补齐下表的 16 条管理员指令。更新后发送一次 `/help`，再输入 `/` 查看列表。点选指令时，Telegram 会附上机器人用户名。
+- `/spamadd`、`/spamdel` 和 `/r` 的说明标出了参数用法。直接发送 `/help` 或单独发送 `/` 也能打开主菜单。
 - 已启用旧版自定义 `/help` 键盘的管理员，在原话题发送 `/help` 一次即可关闭旧键盘。
-- 更新部署、Webhook 注册和日常管理说明。[完整版本记录](https://github.com/xiaobai9999/telegram_private_chatbot/releases)
+- 部署、Webhook 注册和日常管理说明见下文。 [完整版本记录](https://github.com/xiaobai9999/telegram_private_chatbot/releases)
 
 ## 在管理群接待访客
 

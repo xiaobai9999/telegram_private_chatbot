@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.9";
+const VERSION = "5.4.10";
 const CAPTCHA_TEST_START = "captcha_test";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt, legacyChallenge });
 const management = createUserManagement({ tgCall });
@@ -16,6 +16,24 @@ const ADMIN_MENU_ROWS = [
     [["📋回复模板", "manage:page:templates"], ["🔑验证码设置", "cap:page:captcha"]],
     [["🕒时区设置", "vis:page:timezone"], ["ℹ️查看版本", "version"]],
     [["👥 访客管理", "visitor"]],
+];
+const ADMIN_GROUP_COMMANDS = [
+    ["help", "打开主菜单", "Open the admin menu"],
+    ["menu", "打开当前访客的操作菜单", "Open visitor actions"],
+    ["info", "查看当前访客资料", "Show visitor details"],
+    ["close", "关闭当前访客对话", "Close the visitor conversation"],
+    ["open", "恢复当前访客对话", "Reopen the visitor conversation"],
+    ["ban", "封禁当前访客", "Ban the current visitor"],
+    ["unban", "解封当前访客", "Unban the current visitor"],
+    ["trust", "永久免除当前访客的验证", "Exempt the visitor from verification"],
+    ["reset", "清除当前访客的验证状态", "Reset visitor verification"],
+    ["spam", "查看垃圾关键词", "Show spam keywords"],
+    ["spamadd", "添加垃圾关键词，发送 /spamadd 关键词", "Add a spam keyword with /spamadd keyword"],
+    ["spamdel", "删除垃圾关键词，发送 /spamdel 关键词", "Remove a spam keyword with /spamdel keyword"],
+    ["r", "查看回复模板，发送 /r 编号可使用模板", "List templates or send one with /r number"],
+    ["stats", "查看消息和访客统计", "Show message and visitor statistics"],
+    ["cancel", "结束当前设置输入", "Cancel the current settings prompt"],
+    ["cleanup", "清理已失效的话题记录", "Clean up missing visitor topic records"],
 ];
 const REMOVED_ANNOUNCEMENT_BUTTON = /^admin:(?:broadcast:cancel$|manage:(?:(?:page|ask):broadcast$|set:broadcast(?:send|cancel):))/;
 const REMOVED_ANNOUNCEMENT_PROMPTS = new Set([
@@ -858,21 +876,22 @@ async function parseGroupCommand(text, env) {
     return { name: name.toLowerCase(), argument: argument.trim() };
 }
 
-async function registerGroupHelp(env, chatId, languageCode) {
+async function registerAdminCommands(env, chatId, languageCode) {
     const botId = env.BOT_TOKEN.split(":", 1)[0];
-    const key = `ui:admin-help:v1:${botId}:${chatId}:${languageCode}`;
+    // This revision replaces the older list containing only /help.
+    const key = `ui:admin-commands:v2:${botId}:${chatId}:${languageCode}`;
     const previous = groupHelpSyncInFlight.get(key);
     if (previous) return previous;
     const pending = (async () => {
         if (await env.TOPIC_MAP.get(key)) return;
-        const description = languageCode && languageCode !== "zh" ? "Open the admin menu" : "打开主菜单";
+        const useChinese = !languageCode || languageCode === "zh";
         const result = await tgCall(env, "setMyCommands", {
-            commands: [{ command: "help", description }],
+            commands: ADMIN_GROUP_COMMANDS.map(([command, chinese, english]) => ({ command, description: useChinese ? chinese : english })),
             scope: { type: "chat_administrators", chat_id: chatId },
             ...(languageCode && { language_code: languageCode }),
         });
         if (result.ok) await env.TOPIC_MAP.put(key, "1");
-        else Logger.warn("telegram_admin_help_registration_failed", { languageCode });
+        else Logger.warn("telegram_admin_commands_registration_failed", { languageCode });
     })();
     groupHelpSyncInFlight.set(key, pending);
     try {
@@ -882,14 +901,14 @@ async function registerGroupHelp(env, chatId, languageCode) {
     }
 }
 
-async function ensureGroupHelp(env, admin) {
+async function ensureAdminCommands(env, admin) {
     try {
         const chatId = Number(env.SUPERGROUP_ID);
         const language = /^[a-z]{2}(?=-|$)/i.exec(admin.language_code || "")?.[0]?.toLowerCase();
         const languages = ["", ...new Set(["zh", "en", language].filter(Boolean))];
-        await Promise.all(languages.map(code => registerGroupHelp(env, chatId, code)));
+        await Promise.all(languages.map(code => registerAdminCommands(env, chatId, code)));
     } catch (error) {
-        Logger.warn("telegram_admin_help_sync_failed", { type: error?.name });
+        Logger.warn("telegram_admin_commands_sync_failed", { type: error?.name });
     }
 }
 
@@ -1209,7 +1228,7 @@ async function handleAdminMenuCallback(query, env, ctx) {
     const menuAction = query.data.slice("admin:".length);
     const action = menuAction === "visitors:list:1" && msg.text === "主菜单" ? "visitor" : menuAction;
     await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id });
-    if (action === "home" || action === "menu") ctx.waitUntil(ensureGroupHelp(env, query.from));
+    if (action === "home" || action === "menu") ctx.waitUntil(ensureAdminCommands(env, query.from));
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
     const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
@@ -1280,7 +1299,7 @@ async function handleAdminReply(msg, env, ctx) {
       if (!command) return;
       if (command.name === "menu" || command.name === "help") {
           await closeAdminPrompt(msg, env);
-          ctx.waitUntil(ensureGroupHelp(env, msg.from));
+          ctx.waitUntil(ensureAdminCommands(env, msg.from));
           await removeLegacyHelpKeyboard(msg, env);
           await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
           return;
