@@ -1,4 +1,4 @@
-# 🤖 Telegram Private Chatbot (v5.4.5)
+# 🤖 Telegram Private Chatbot (v5.4.6)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -114,7 +114,7 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 | 访客管理 | 在访客话题中打开单列操作菜单。其他话题会打开访客列表，可查看状态并跳转到对应话题。 |
 | 查看版本 | 查看当前 Worker 的版本。 |
 
-设置内容请直接回复机器人弹出的提示，发送 `/cancel` 可取消。`/stats` 查看统计，`/setnote` 和 `/getnote` 管理访客备注，`/verify true` 和 `/verify false` 手动设置验证状态。
+要提交设置，在机器人发出的提示上选择「回复」并输入内容。点「取消输入」、发送 `/cancel` 或返回菜单都可结束当前输入。`/stats` 查看统计，`/setnote` 和 `/getnote` 管理访客备注，`/verify true` 和 `/verify false` 手动设置验证状态。
 
 使用 TGuard 时，请在 Cloudflare 生产环境设置服务的 HTTPS 地址 `TGUARD_API_URL`，并将 `TGUARD_API_KEY` 存为 Secret。
 
