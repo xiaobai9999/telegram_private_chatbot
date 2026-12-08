@@ -1,4 +1,4 @@
-# 🤖 Telegram Private Chatbot (v5.4.0)
+# 🤖 Telegram Private Chatbot (v5.4.1)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -33,7 +33,11 @@ Fork用户可直接点击sync 更新同步，自动更新
 
 ---
 
-当前 fork 由 [xiaobai9999](https://github.com/xiaobai9999) 维护。发布记录见 [GitHub Releases](https://github.com/xiaobai9999/telegram_private_chatbot/releases)。致谢 [原项目](https://github.com/jikssha/telegram_private_chatbot) 和 [BetterForward](https://github.com/SideCloudGroup/BetterForward)。
+### 维护与贡献
+
+维护者 [xiaobai9999](https://github.com/xiaobai9999) · [贡献者](https://github.com/xiaobai9999/telegram_private_chatbot/graphs/contributors) · [发布记录](https://github.com/xiaobai9999/telegram_private_chatbot/releases)
+
+致谢 [原项目](https://github.com/jikssha/telegram_private_chatbot) 和 [BetterForward](https://github.com/SideCloudGroup/BetterForward)。
 
 ## 📑 目录 (Table of Contents)
 
@@ -78,10 +82,11 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 | `/reset` | **重置验证**<br>强制清除该用户的验证状态，下次需重新验证。 | 测试验证流程，或怀疑账号被盗。 |
 | `/info` | **查看信息**<br>显示当前用户的 UID、话题 ID 和链接。 | 查询用户资料。 |
 | `/cleanup` | **批量清理**<br>扫描并清理已删除话题的用户数据。 | 清理失效用户。 |
-| `/menu`、`/help` | 打开按钮菜单。访客话题中的菜单包含用户管理操作。 | 在管理群的常规或访客话题使用。 |
+| `/help` | 打开主菜单。 | 在管理群的任意话题使用。 |
+| `/menu` | 打开菜单。在访客话题中显示当前访客的操作。 | 在管理群的常规或访客话题使用。 |
 | `/delete` | 删除所回复的群消息。 | 先回复目标消息，再发送指令。 |
 
-Telegram 在群里点选命令时可能附上 `@机器人用户名`。本机器人同时识别 `/info` 和 `/info@机器人用户名` 这两种写法。
+更新后，管理员在管理群发送一次 `/help`，机器人会清理 Telegram 群里的命令建议。输入 `/help` 即可打开菜单，带 `@机器人用户名` 的旧命令也可以使用。
 
 ### 垃圾消息过滤
 
@@ -93,7 +98,7 @@ Telegram 在群里点选命令时可能附上 `@机器人用户名`。本机器�
 
 ### 完整管理菜单
 
-在管理群「常规」话题发送 `/help`，打开两列主菜单。访客话题里的 `/menu` 可以快速打开当前访客的操作。
+在管理群任意话题发送 `/help`，打开两列主菜单。访客话题里的 `/menu` 可以快速打开当前访客的操作。
 
 | 入口 | 用途 |
 | --- | --- |
@@ -106,8 +111,8 @@ Telegram 在群里点选命令时可能附上 `@机器人用户名`。本机器�
 | 回复模板 | 管理常用回复。访客话题里用 `/r` 查看模板，用 `/r 编号` 发送。 |
 | 验证码设置 | 支持按钮、数学题、Emoji、自定义问答、贴纸、TGuard，支持随机方式和有效期。 |
 | 时区设置 | 设置自动回复规则和统计采用的时区。 |
-| 消息公告 | 预览、确认后分批发送，超过一批可点「继续发送」。 |
-| 查询部署机器IP信息 | 显示当前 Cloudflare Workers 部署及请求的边缘节点。 |
+| 消息公告 | 点「发送广播内容」，手动回复机器人提示，核对预览后点「确认广播」。返回菜单会关闭本次输入。超过一批可点「继续发送」。 |
+| 访客管理 | 分页查看访客及验证、封禁和会话状态，并打开访客对应的话题。 |
 | 查看版本 | 查看当前 Worker 的版本。 |
 
 设置内容请直接回复机器人弹出的提示，发送 `/cancel` 可取消。`/stats` 查看统计，`/setnote` 和 `/getnote` 管理访客备注，`/verify true` 和 `/verify false` 手动设置验证状态。

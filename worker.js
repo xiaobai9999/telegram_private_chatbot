@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.0";
+const VERSION = "5.4.1";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt });
 const management = createUserManagement({ tgCall, randomId: secureRandomId });
 const visitorSettings = createVisitorSettings({ tgCall });
@@ -14,10 +14,12 @@ const ADMIN_MENU_ROWS = [
     [["💬拉黑用户回复", "vis:page:blocked"], ["🔐权限设置", "vis:page:permissions"]],
     [["📋回复模板", "manage:page:templates"], ["🔑验证码设置", "cap:page:captcha"]],
     [["🕒时区设置", "vis:page:timezone"], ["📣消息公告", "manage:page:broadcast"]],
-    [["🌐查询部署机器IP信息", "host"], ["ℹ️查看版本", "version"]],
+    [["👥访客管理", "visitors:list:1"], ["ℹ️查看版本", "version"]],
 ];
 const ADMIN_MODULES = { cap: captcha, manage: management, vis: visitorSettings };
 const adminPromptsInFlight = new Set();
+const commandCleanupInFlight = new Map();
+const ADMIN_PROMPT_TTL_SECONDS = 600;
 
 // --- 配置常量 ---
 const CONFIG = {
@@ -470,7 +472,7 @@ export default {
     if (update.callback_query) {
       const query = update.callback_query;
       if (typeof query.data === "string" && query.data.startsWith("admin:")) {
-        await handleAdminMenuCallback({ ...query, workerEdge: request.cf }, normalizedEnv, ctx);
+        await handleAdminMenuCallback(query, normalizedEnv, ctx);
       } else if (typeof query.data === "string") {
         const result = await captcha.verifyCallback(query, normalizedEnv);
         if (result?.handled) {
@@ -839,6 +841,62 @@ async function parseGroupCommand(text, env) {
     return { name: name.toLowerCase(), argument: argument.trim() };
 }
 
+async function clearCommandScopeOnce(env, key, operation) {
+    const previous = commandCleanupInFlight.get(key);
+    if (previous) return previous;
+    const pending = (async () => {
+        if (await env.TOPIC_MAP.get(key)) return;
+        if (await operation()) await env.TOPIC_MAP.put(key, "1");
+        else Logger.warn("telegram_command_suggestions_cleanup_incomplete");
+    })();
+    commandCleanupInFlight.set(key, pending);
+    try {
+        await pending;
+    } finally {
+        commandCleanupInFlight.delete(key);
+    }
+}
+
+async function hideGroupCommandSuggestions(env, admin) {
+    try {
+        const botId = env.BOT_TOKEN.split(":", 1)[0];
+        const chatId = Number(env.SUPERGROUP_ID);
+        const keyPrefix = `ui:commands-hidden:v1:${botId}:${chatId}`;
+        const language = /^[a-z]{2}(?=-|$)/i.exec(admin.language_code || "")?.[0]?.toLowerCase();
+        // Telegram checks both generic and localized command lists when the user types '/'.
+        const languages = ["", ...new Set(["zh", "en", language].filter(Boolean))];
+        await Promise.all(languages.map(async code => {
+            const local = code ? { language_code: code } : {};
+            const remove = scope => tgCall(env, "deleteMyCommands", { scope, ...local });
+            await Promise.all([
+                clearCommandScopeOnce(env, `${keyPrefix}:common:${code}`, async () => {
+                    const defaultScope = { type: "default" };
+                    const privateScope = { type: "all_private_chats" };
+                    const [defaults, privateMenu] = await Promise.all([
+                        tgCall(env, "getMyCommands", { scope: defaultScope, ...local }),
+                        tgCall(env, "getMyCommands", { scope: privateScope, ...local }),
+                    ]);
+                    if (!defaults.ok || !privateMenu.ok) return false;
+                    const privateCommands = (defaults.result || []).filter(item => ["start", "help"].includes(item.command));
+                    if (privateCommands.length && !privateMenu.result?.length) {
+                        const copied = await tgCall(env, "setMyCommands", { commands: privateCommands, scope: privateScope, ...local });
+                        if (!copied.ok) return false;
+                    }
+                    const scopes = [defaultScope, { type: "all_group_chats" }, { type: "all_chat_administrators" },
+                        { type: "chat", chat_id: chatId }, { type: "chat_administrators", chat_id: chatId }];
+                    return (await Promise.all(scopes.map(remove))).every(response => response.ok);
+                }),
+                clearCommandScopeOnce(env, `${keyPrefix}:member:${admin.id}:${code}`, async () => {
+                    const response = await remove({ type: "chat_member", chat_id: chatId, user_id: admin.id });
+                    return response.ok;
+                }),
+            ]);
+        }));
+    } catch (error) {
+        Logger.warn("telegram_command_suggestions_cleanup_failed", { type: error?.name });
+    }
+}
+
 function sendGroupReply(msg, env, text, keyboard) {
     const threadId = msg.message_thread_id > 1 ? msg.message_thread_id : undefined;
     return tgCall(env, "sendMessage", withMessageThreadId({
@@ -854,8 +912,10 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
     let text;
     let keyboard;
     if (page === "menu" || page === "topic" || page === "home") {
-        const userId = await findTopicUser(msg.message_thread_id, env);
-        if (userId && (page === "topic" || !edit)) {
+        const userId = page === "topic" || (page === "menu" && !edit)
+            ? await findTopicUser(msg.message_thread_id, env)
+            : null;
+        if (userId) {
             text = "访客管理\n在本话题发送普通消息，机器人会转发给该访客。";
             const [record, banned, verified] = await Promise.all([
                 safeGetJSON(env, `user:${userId}`), env.TOPIC_MAP.get(`banned:${userId}`), env.TOPIC_MAP.get(`verified:${userId}`),
@@ -866,12 +926,11 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
             keyboard = [
                 [button(TOPIC_MENU_ACTIONS.info, "info"), button(TOPIC_MENU_ACTIONS[conversationAction], conversationAction)],
                 [button(TOPIC_MENU_ACTIONS[banAction], banAction), button(TOPIC_MENU_ACTIONS[verifyAction], verifyAction)],
-                [button("⚙️打开主菜单", "menu"), button("🗑️垃圾关键词", "spam")],
+                [button("⚙️打开主菜单", "home"), button("🗑️垃圾关键词", "spam")],
             ];
         } else {
-            text = "菜单";
+            text = "主菜单";
             keyboard = ADMIN_MENU_ROWS.map(row => row.map(([label, action]) => button(label, action)));
-            if (userId) keyboard.push([button("返回访客管理", "topic")]);
         }
     } else {
         const [namespace, , ...segments] = page.split(":");
@@ -881,10 +940,13 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
             ? await module.page(env, section, { operatorId: msg.from?.id, threadId: msg.message_thread_id })
             : page === "version"
                 ? { text: `版本信息\nTelegram Private Chatbot ${VERSION}\n运行环境：Cloudflare Workers`, rows: [[['返回', 'menu']]] }
-                : page === "host" ? await hostInfo(msg) : await spamMenuPage(env, page);
+                : namespace === "visitors" || page === "host"
+                    ? await visitorsPage(env, page)
+                    : await spamMenuPage(env, page);
         if (!menu) return;
         text = menu.text;
-        keyboard = menu.rows.map(row => row.map(([label, action]) => button(label, action)));
+        keyboard = menu.rows.map(row => row.map(([label, action]) =>
+            typeof action === "string" ? button(label, action) : { text: label, url: action.url }));
     }
     if (!edit) return sendGroupReply(msg, env, text, keyboard);
     return tgCall(env, "editMessageText", {
@@ -896,12 +958,45 @@ async function showAdminMenu(msg, env, page = "menu", edit = false) {
     });
 }
 
-function hostInfo(msg) {
-    const edge = msg.workerEdge;
-    const lines = ["部署信息", "运行环境：Cloudflare Workers", "Worker 由多个边缘节点提供服务，没有独立的固定主机 IP。"];
-    if (edge?.colo) lines.push(`处理此更新的边缘节点：${edge.colo}`);
-    if (edge?.country) lines.push(`请求来源国家或地区：${edge.country}`);
-    return { text: lines.join("\n"), rows: [[['返回', 'menu']]] };
+async function visitorsPage(env, action) {
+    const [, subpage, value, previousPage = "1"] = action.split(":");
+    const back = [["返回主菜单", "home"]];
+    if (subpage === "detail") {
+        const userId = Number(value);
+        const list = [["返回访客列表", `visitors:list:${Number(previousPage) || 1}`]];
+        const record = Number.isSafeInteger(userId) && userId > 0 ? await safeGetJSON(env, `user:${userId}`, null) : null;
+        const topicId = Number(record?.thread_id);
+        if (!Number.isSafeInteger(topicId) || topicId <= 1) return { text: "这个访客的话题已不存在。", rows: [list, back] };
+        const [banned, verified] = await Promise.all([
+            env.TOPIC_MAP.get(`banned:${userId}`),
+            captcha.isVerified(env, userId),
+        ]);
+        const text = ["访客信息", record.title || "访客", `用户 ID：${userId}`, `话题 ID：${topicId}`,
+            `会话：${record.closed ? "已关闭" : "进行中"}`, `验证：${verified ? "已验证" : "未验证"}`,
+            `封禁：${banned ? "已封禁" : "正常"}`].join("\n");
+        const url = `https://t.me/c/${env.SUPERGROUP_ID.slice(4)}/${topicId}`;
+        return { text, rows: [[["打开访客话题", { url }]], list, back] };
+    }
+
+    const pageSize = 8;
+    const visitors = (await getAllKeys(env, "user:")).filter(({ name }) => /^user:[1-9]\d*$/.test(name));
+    const totalPages = Math.max(1, Math.ceil(visitors.length / pageSize));
+    const page = Math.min(totalPages, Math.max(1, Math.floor(Number(value)) || 1));
+    const entries = await Promise.all(visitors.slice((page - 1) * pageSize, page * pageSize).map(async ({ name }) => {
+        const userId = name.slice("user:".length);
+        const record = await safeGetJSON(env, name, null);
+        if (!record?.thread_id) return null;
+        const nameForButton = Array.from(record.title || "访客").slice(0, 35).join("");
+        return [[`${nameForButton} · ${userId}`, `visitors:detail:${userId}:${page}`]];
+    }));
+    const rows = entries.filter(Boolean);
+    const navigation = [];
+    if (page > 1) navigation.push(["上一页", `visitors:list:${page - 1}`]);
+    if (page < totalPages) navigation.push(["下一页", `visitors:list:${page + 1}`]);
+    if (navigation.length) rows.push(navigation);
+    rows.push(back);
+    const text = rows.length === 1 ? "访客管理\n本页暂无访客话题。" : `访客管理\n第 ${page}/${totalPages} 页，共 ${visitors.length} 位访客。点选访客查看资料或进入话题。`;
+    return { text, rows };
 }
 
 function spamTopicKey(env) {
@@ -946,16 +1041,58 @@ async function spamMenuPage(env, page) {
     };
 }
 
+function adminPromptKey(env, messageId) {
+    return `menu:prompt:${env.SUPERGROUP_ID}:${messageId}`;
+}
+
+function broadcastInputKey(env, owner) {
+    return `menu:broadcast-input:${env.SUPERGROUP_ID}:${owner}`;
+}
+
+async function retireBroadcastInput(env, owner, expectedMessageId) {
+    const key = broadcastInputKey(env, owner);
+    const messageId = Number(await env.TOPIC_MAP.get(key));
+    if (!messageId || (expectedMessageId && expectedMessageId !== messageId)) return false;
+
+    // Only one webhook can remove the cancel button, even across Worker instances.
+    const target = { chat_id: env.SUPERGROUP_ID, message_id: messageId };
+    const retired = await tgCall(env, "editMessageReplyMarkup", { ...target, reply_markup: { inline_keyboard: [] } });
+    if (!retired.ok) {
+        if (normalizeTgDescription(retired.description).includes("message to edit not found")) {
+            await env.TOPIC_MAP.delete(key);
+        }
+        return false;
+    }
+    await env.TOPIC_MAP.delete(key);
+    await tgCall(env, "deleteMessage", target);
+    return true;
+}
+
 async function requestAdminInput(query, env, namespace, operation) {
     const msg = query.message;
+    const owner = query.from.id;
+    const broadcast = namespace === "manage" && operation === "broadcast";
+    const activeKey = broadcast && broadcastInputKey(env, owner);
+    if (broadcast && adminPromptsInFlight.has(activeKey)) return;
+    if (broadcast) adminPromptsInFlight.add(activeKey);
     const text = namespace === "spam" ? "请回复这条消息，输入一个新的垃圾关键词。发送 /cancel 退出。" : ADMIN_MODULES[namespace]?.prompt?.(operation) || "请回复这条消息完成设置。发送 /cancel 退出。";
-    const result = await tgCall(env, "sendMessage", withMessageThreadId({
-        chat_id: env.SUPERGROUP_ID,
-        text,
-        reply_markup: { force_reply: true },
-    }, msg.message_thread_id > 1 ? msg.message_thread_id : undefined));
-    if (result.ok && result.result?.message_id) {
-        await env.TOPIC_MAP.put(`menu:prompt:${env.SUPERGROUP_ID}:${result.result.message_id}`, JSON.stringify({ owner: query.from.id, namespace, operation }), { expirationTtl: 600 });
+    try {
+        if (broadcast && await env.TOPIC_MAP.get(activeKey)) return;
+        const result = await tgCall(env, "sendMessage", withMessageThreadId({
+            chat_id: env.SUPERGROUP_ID,
+            text,
+            reply_markup: broadcast
+                ? { inline_keyboard: [[{ text: "取消输入", callback_data: "admin:broadcast:cancel" }]] }
+                : { force_reply: true },
+        }, msg.message_thread_id > 1 ? msg.message_thread_id : undefined));
+        const messageId = result.result?.message_id;
+        if (result.ok && messageId) {
+            const options = { expirationTtl: ADMIN_PROMPT_TTL_SECONDS };
+            await env.TOPIC_MAP.put(adminPromptKey(env, messageId), JSON.stringify({ owner, namespace, operation, ...(broadcast && { manualReply: true }) }), options);
+            if (broadcast) await env.TOPIC_MAP.put(activeKey, String(messageId), options);
+        }
+    } finally {
+        if (broadcast) adminPromptsInFlight.delete(activeKey);
     }
 }
 
@@ -973,17 +1110,34 @@ async function sendAdminResult(msg, env, namespace, result) {
     if (section) await showAdminMenu(msg, env, `${namespace}:page:${section}`);
 }
 
-async function consumeAdminInput(msg, env, ctx) {
+async function consumeAdminInput(msg, env, ctx, command) {
     const replyId = msg.reply_to_message?.message_id;
     if (!replyId) return false;
-    const key = `menu:prompt:${env.SUPERGROUP_ID}:${replyId}`;
+    const key = adminPromptKey(env, replyId);
     const prompt = await safeGetJSON(env, key, null);
     if (!prompt) return false;
+    const slashCommand = msg.text?.trim().startsWith("/");
+    if (prompt.namespace === "manage" && prompt.operation === "broadcast") {
+        if (prompt.owner !== msg.from.id) return !slashCommand;
+        if (!prompt.manualReply) {
+            await tgCall(env, "deleteMessage", { chat_id: env.SUPERGROUP_ID, message_id: replyId });
+            return !slashCommand;
+        }
+        if (slashCommand && command?.name !== "cancel") return false;
+        if (await retireBroadcastInput(env, msg.from.id, replyId)) {
+            if (command?.name === "cancel") await sendGroupReply(msg, env, "已取消公告输入。");
+            else {
+                const result = await management.apply(env, "broadcast", msg, { operatorId: msg.from.id, threadId: msg.message_thread_id, ctx });
+                await sendAdminResult(msg, env, "manage", result);
+            }
+        }
+        return true;
+    }
+    if (command?.name === "help" || command?.name === "menu") return false;
     if (prompt.owner !== msg.from.id || adminPromptsInFlight.has(key)) return true;
     adminPromptsInFlight.add(key);
     try {
         await env.TOPIC_MAP.delete(key);
-        const command = msg.text?.startsWith("/") ? await parseGroupCommand(msg.text.trim(), env) : null;
         if (command?.name === "cancel") {
             await sendGroupReply(msg, env, "已取消操作。");
         } else if (prompt.namespace === "spam") {
@@ -999,7 +1153,7 @@ async function consumeAdminInput(msg, env, ctx) {
 }
 
 async function handleAdminMenuCallback(query, env, ctx) {
-    const msg = { ...query.message, from: query.from, workerEdge: query.workerEdge };
+    const msg = { ...query.message, from: query.from };
     if (String(msg?.chat?.id) !== env.SUPERGROUP_ID || !query.from?.id || !(await isAdminUser(env, query.from.id))) {
         await tgCall(env, "answerCallbackQuery", { callback_query_id: query.id, text: "此菜单仅供管理群管理员使用。", show_alert: true });
         return;
@@ -1009,12 +1163,19 @@ async function handleAdminMenuCallback(query, env, ctx) {
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
     const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
+    if (action === "broadcast:cancel") {
+        if (await retireBroadcastInput(env, query.from.id, msg.message_id)) {
+            await sendGroupReply(msg, env, "已取消公告输入。");
+        }
+        return;
+    }
+    if (action !== "manage:ask:broadcast") await retireBroadcastInput(env, query.from.id);
     if (type === "ask" && (module || namespace === "spam")) {
         await requestAdminInput(query, env, namespace, operation);
     } else if (type === "set" && module) {
         const result = await module.apply(env, operation, undefined, { operatorId: query.from.id, threadId: msg.message_thread_id, messageId: msg.message_id, ctx });
         await sendAdminResult(msg, env, namespace, result);
-    } else if ((module && type === "page") || ["menu", "home", "topic", "spam", "version", "host", "spam:reset"].includes(action) || /^spam:(list|details):/.test(action)) {
+    } else if ((module && type === "page") || ["menu", "home", "topic", "spam", "version", "host", "spam:reset"].includes(action) || /^(spam:(list|details)|visitors:(list|detail)):/.test(action)) {
         await showAdminMenu(msg, env, action, true);
     } else if (namespace === "terminate") {
         const userId = Number(type);
@@ -1052,15 +1213,22 @@ async function handleAdminReply(msg, env, ctx) {
   if (!senderId || !(await isAdminUser(env, senderId))) {
       return;
   }
-  if (await consumeAdminInput(msg, env, ctx)) return;
+  const command = originalText.startsWith("/") ? await parseGroupCommand(originalText, env) : null;
+  if (await consumeAdminInput(msg, env, ctx, command)) return;
 
   let text = originalText;
-  let command;
   if (originalText.startsWith("/")) {
-      command = await parseGroupCommand(originalText, env);
       if (!command) return;
       if (command.name === "menu" || command.name === "help") {
+          await retireBroadcastInput(env, senderId);
+          if (env.HIDE_GROUP_COMMAND_SUGGESTIONS === "1") {
+              ctx.waitUntil(hideGroupCommandSuggestions(env, msg.from));
+          }
           await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
+          return;
+      }
+      if (command.name === "cancel" && await retireBroadcastInput(env, senderId)) {
+          await sendGroupReply(msg, env, "已取消公告输入。");
           return;
       }
       if (command.name === "stats" && !command.argument) {

@@ -142,7 +142,7 @@ export function createUserManagement({ tgCall, randomId }) {
         const prompts = {
             banadd: '请回复这条消息，发送要封禁的 Telegram 用户 ID。',
             templateadd: '请回复这条消息，输入回复模板的完整文字。',
-            broadcast: '请回复这条消息，发送要广播的文字、图片、视频、文件或贴纸。',
+            broadcast: '请在这条消息上选择「回复」，发送要广播的文字、图片、视频、文件或贴纸。',
         };
         return prompts[operation] && `${prompts[operation]}发送 /cancel 取消。`;
     }

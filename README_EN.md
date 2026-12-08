@@ -1,4 +1,4 @@
-# Telegram Private Chatbot (v5.4.0)
+# Telegram Private Chatbot (v5.4.1)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -13,7 +13,11 @@ Deploy a free, enterprise-grade customer service system utilizing Cloudflare's p
 
 ---
 
-This fork is maintained by [xiaobai9999](https://github.com/xiaobai9999). See [releases](https://github.com/xiaobai9999/telegram_private_chatbot/releases) for published versions. Thanks to the [upstream project](https://github.com/jikssha/telegram_private_chatbot) and [BetterForward](https://github.com/SideCloudGroup/BetterForward).
+### Maintenance and contributors
+
+Maintainer [xiaobai9999](https://github.com/xiaobai9999) · [Contributors](https://github.com/xiaobai9999/telegram_private_chatbot/graphs/contributors) · [Releases](https://github.com/xiaobai9999/telegram_private_chatbot/releases)
+
+Thanks to the [upstream project](https://github.com/jikssha/telegram_private_chatbot) and [BetterForward](https://github.com/SideCloudGroup/BetterForward).
 
 ## 📑 Table of Contents
 
@@ -62,7 +66,9 @@ Version 4.0 removes all unstable external API dependencies, focusing on **extrem
 
 ### Admin Menu and Spam Filtering
 
-Send `/help` in General or `/menu` inside a visitor topic. The main menu offers automatic replies, the default welcome message, bans, spam keywords, blocked-user replies, permissions, templates, CAPTCHA, time zone settings, broadcasts, Cloudflare deployment information and the running version.
+Send `/help` in any admin group topic to open the main menu. Use `/menu` inside a visitor topic for actions specific to that visitor. After upgrading, an administrator can send `/help` once to clear the bot's group command suggestions. Commands that include `@botname` still work.
+
+Visitor Management lists visitors, shows verification, ban, and conversation status, and links to each visitor's topic. To broadcast, select the broadcast content button, reply to the prompt manually, and confirm the preview. Returning to the menu closes the pending input.
 
 Spam rules match private messages, media captions and text-link destinations. Matches go to a separate Telegram topic. Add or remove a rule from the spam menu, or use `/spamadd keyword` and `/spamdel keyword`. Enable TGuard by configuring `TGUARD_API_URL` and the `TGUARD_API_KEY` Cloudflare secret.
 
