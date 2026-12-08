@@ -1,6 +1,6 @@
 {
   "name": "@xiaobai9999/telegram-private-chatbot",
-  "version": "5.4.5",
+  "version": "5.4.6",
   "description": "Telegram private-message forwarding bot for Cloudflare Workers",
   "type": "module",
   "main": "worker.js",

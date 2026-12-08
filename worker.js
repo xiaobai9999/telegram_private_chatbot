@@ -4,7 +4,7 @@ import { createCaptcha } from "./captcha.js";
 import { createUserManagement } from "./user-management.js";
 import { createVisitorSettings } from "./visitor-settings.js";
 
-const VERSION = "5.4.5";
+const VERSION = "5.4.6";
 const CAPTCHA_TEST_START = "captcha_test";
 const captcha = createCaptcha({ tgCall, randomId: secureRandomId, randomInt: secureRandomInt, legacyChallenge });
 const management = createUserManagement({ tgCall });
@@ -23,9 +23,10 @@ const REMOVED_ANNOUNCEMENT_PROMPTS = new Set([
     "请在这条消息上选择「回复」，发送要广播的文字、图片、视频、文件或贴纸。发送 /cancel 取消。",
 ]);
 const ADMIN_MODULES = { cap: captcha, manage: management, vis: visitorSettings };
-const adminPromptsInFlight = new Set();
+const adminPromptOperations = new Map();
 const commandCleanupInFlight = new Map();
 const ADMIN_PROMPT_TTL_SECONDS = 600;
+const ADMIN_INPUT_TITLE = "⚙️ 设置输入\n\n";
 
 // --- 配置常量 ---
 const CONFIG = {
@@ -1066,19 +1067,56 @@ function adminPromptKey(env, messageId) {
     return `menu:prompt:${env.SUPERGROUP_ID}:${messageId}`;
 }
 
-async function requestAdminInput(query, env, namespace, operation) {
-    const msg = query.message;
-    const text = namespace === "spam" ? "请回复这条消息，输入一个新的垃圾关键词。发送 /cancel 退出。" : ADMIN_MODULES[namespace]?.prompt?.(operation) || "请回复这条消息完成设置。发送 /cancel 退出。";
-    const result = await tgCall(env, "sendMessage", withMessageThreadId({
-        chat_id: env.SUPERGROUP_ID,
-        text,
-        reply_markup: { force_reply: true },
-    }, msg.message_thread_id > 1 ? msg.message_thread_id : undefined));
-    const messageId = result.result?.message_id;
-    if (result.ok && messageId) {
-        const prompt = { owner: query.from.id, namespace, operation };
-        await env.TOPIC_MAP.put(adminPromptKey(env, messageId), JSON.stringify(prompt), { expirationTtl: ADMIN_PROMPT_TTL_SECONDS });
+async function withAdminPrompt(env, msg, operation) {
+    const threadId = msg.message_thread_id > 1 ? msg.message_thread_id : 1;
+    const key = `menu:active-prompt:${env.SUPERGROUP_ID}:${threadId}:${msg.from.id}`;
+    const previous = adminPromptOperations.get(key);
+    const pending = (previous ? previous.catch(() => {}) : Promise.resolve()).then(() => operation(key));
+    adminPromptOperations.set(key, pending);
+    try {
+        return await pending;
+    } finally {
+        if (adminPromptOperations.get(key) === pending) adminPromptOperations.delete(key);
     }
+}
+
+function deleteAdminPrompt(env, messageId) {
+    return tgCall(env, "deleteMessage", { chat_id: env.SUPERGROUP_ID, message_id: messageId });
+}
+
+async function closeAdminPrompt(msg, env, expectedId) {
+    return withAdminPrompt(env, msg, async key => {
+        const active = await safeGetJSON(env, key);
+        if (!active || (expectedId && expectedId !== active.messageId)) return false;
+        await env.TOPIC_MAP.delete(key);
+        await env.TOPIC_MAP.delete(adminPromptKey(env, active.messageId));
+        await deleteAdminPrompt(env, active.messageId);
+        return true;
+    });
+}
+
+async function requestAdminInput(query, env, namespace, operation) {
+    const msg = { ...query.message, from: query.from };
+    const text = namespace === "spam" ? "请回复这条消息，输入一个新的垃圾关键词。发送 /cancel 退出。" : ADMIN_MODULES[namespace]?.prompt?.(operation) || "请回复这条消息完成设置。发送 /cancel 退出。";
+    await withAdminPrompt(env, msg, async key => {
+        const active = await safeGetJSON(env, key);
+        if (active?.namespace === namespace && active.operation === operation) return;
+        const result = await sendGroupReply(msg, env, ADMIN_INPUT_TITLE + text, [[{
+            text: "取消输入", callback_data: "admin:input:cancel",
+        }]]);
+        const messageId = result.result?.message_id;
+        if (!result.ok || !messageId) return;
+
+        const prompt = { owner: query.from.id, namespace, operation, messageId };
+        const value = JSON.stringify(prompt);
+        const options = { expirationTtl: ADMIN_PROMPT_TTL_SECONDS };
+        await env.TOPIC_MAP.put(adminPromptKey(env, messageId), value, options);
+        await env.TOPIC_MAP.put(key, value, options);
+        if (active) {
+            await env.TOPIC_MAP.delete(adminPromptKey(env, active.messageId));
+            await deleteAdminPrompt(env, active.messageId);
+        }
+    });
 }
 
 async function sendAdminResult(msg, env, namespace, result) {
@@ -1101,30 +1139,44 @@ async function consumeAdminInput(msg, env, ctx, command) {
     if (!replyId) return false;
     const key = adminPromptKey(env, replyId);
     const prompt = await safeGetJSON(env, key, null);
-    const legacyAnnouncement = reply.from?.is_bot && String(reply.from.id) === env.BOT_TOKEN.split(":", 1)[0]
-        && String(reply.chat?.id) === env.SUPERGROUP_ID && !reply.forward_origin
-        && REMOVED_ANNOUNCEMENT_PROMPTS.has(reply.text);
+    const ownMessage = reply.from?.is_bot && String(reply.from.id) === env.BOT_TOKEN.split(":", 1)[0]
+        && String(reply.chat?.id) === env.SUPERGROUP_ID && !reply.forward_origin;
+    const legacyAnnouncement = ownMessage && REMOVED_ANNOUNCEMENT_PROMPTS.has(reply.text);
     if (legacyAnnouncement || (prompt?.namespace === "manage" && prompt.operation === "broadcast")) {
         if (legacyAnnouncement && command?.name !== "delete") {
-            ctx.waitUntil(tgCall(env, "deleteMessage", { chat_id: env.SUPERGROUP_ID, message_id: replyId }));
+            ctx.waitUntil(deleteAdminPrompt(env, replyId));
         }
         return !msg.text?.trim().startsWith("/");
     }
-    if (!prompt || command?.name === "help" || command?.name === "menu") return false;
-    if (prompt.owner !== msg.from.id || adminPromptsInFlight.has(key)) return true;
-    adminPromptsInFlight.add(key);
-    try {
-        await env.TOPIC_MAP.delete(key);
-        if (command?.name === "cancel") {
-            await sendGroupReply(msg, env, "已取消操作。");
-        } else if (prompt.namespace === "spam") {
-            await handleSpamCommand(msg, env, { name: "spamadd", argument: msg.text || "" });
-        } else {
-            const result = await ADMIN_MODULES[prompt.namespace]?.apply(env, prompt.operation, msg, { operatorId: msg.from.id, threadId: msg.message_thread_id, ctx });
-            await sendAdminResult(msg, env, prompt.namespace, result);
+    const slash = msg.text?.trim().startsWith("/");
+    const legacyInput = ownMessage && reply.text === captcha.prompt("days");
+    if (!prompt) {
+        if (legacyInput && command?.name !== "delete") ctx.waitUntil(deleteAdminPrompt(env, replyId));
+        return !slash && ownMessage && (legacyInput || reply.text?.startsWith(ADMIN_INPUT_TITLE));
+    }
+    if (command && command.name !== "cancel") {
+        if (!prompt.messageId && prompt.owner === msg.from.id && ["help", "menu"].includes(command.name)) {
+            await env.TOPIC_MAP.delete(key);
+            ctx.waitUntil(deleteAdminPrompt(env, replyId));
         }
-    } finally {
-        adminPromptsInFlight.delete(key);
+        return false;
+    }
+    if (prompt.owner !== msg.from.id) return true;
+
+    const retired = prompt.messageId ? await closeAdminPrompt(msg, env, replyId) : await withAdminPrompt(env, msg, async () => {
+        if (!await env.TOPIC_MAP.get(key)) return false;
+        await env.TOPIC_MAP.delete(key);
+        await deleteAdminPrompt(env, replyId);
+        return true;
+    });
+    if (!retired) return true;
+    if (command?.name === "cancel") {
+        await sendGroupReply(msg, env, "已取消操作。");
+    } else if (prompt.namespace === "spam") {
+        await handleSpamCommand(msg, env, { name: "spamadd", argument: msg.text || "" });
+    } else {
+        const result = await ADMIN_MODULES[prompt.namespace]?.apply(env, prompt.operation, msg, { operatorId: msg.from.id, threadId: msg.message_thread_id, ctx });
+        await sendAdminResult(msg, env, prompt.namespace, result);
     }
     return true;
 }
@@ -1154,6 +1206,11 @@ async function handleAdminMenuCallback(query, env, ctx) {
     const [namespace, type, ...segments] = action.split(":");
     const operation = segments.join(":");
     const module = Object.hasOwn(ADMIN_MODULES, namespace) ? ADMIN_MODULES[namespace] : null;
+    if (action === "input:cancel") {
+        await closeAdminPrompt(msg, env, msg.message_id);
+        return;
+    }
+    if (type !== "ask") await closeAdminPrompt(msg, env);
     if (action === "cap:preview") {
         const bot = await tgCall(env, "getMe", {});
         const username = bot.result?.username;
@@ -1214,10 +1271,15 @@ async function handleAdminReply(msg, env, ctx) {
   if (originalText.startsWith("/")) {
       if (!command) return;
       if (command.name === "menu" || command.name === "help") {
+          await closeAdminPrompt(msg, env);
           if (env.HIDE_GROUP_COMMAND_SUGGESTIONS === "1") {
               ctx.waitUntil(hideGroupCommandSuggestions(env, msg.from));
           }
           await showAdminMenu(msg, env, command.name === "help" ? "home" : "menu");
+          return;
+      }
+      if (command.name === "cancel" && await closeAdminPrompt(msg, env)) {
+          await sendGroupReply(msg, env, "已取消操作。");
           return;
       }
       if (command.name === "stats" && !command.argument) {

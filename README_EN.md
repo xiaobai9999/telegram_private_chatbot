@@ -1,4 +1,4 @@
-# Telegram Private Chatbot (v5.4.5)
+# Telegram Private Chatbot (v5.4.6)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -71,6 +71,8 @@ Send `/help` in any admin group topic to open the main menu. Use `/menu` inside 
 Visitor Management opens a single-column action menu in the current visitor topic. In other topics it opens the visitor directory, which shows verification, ban, and conversation status and links to each visitor's topic.
 
 CAPTCHA Settings includes the original multiple-choice question bank. Select the test button to try the current CAPTCHA in a private chat using a separate test session.
+
+To enter a setting, select Reply on the prompt. You can close the prompt with its cancel button, `/cancel`, or by returning to the menu.
 
 Spam rules match private messages, media captions and text-link destinations. Matches go to a separate Telegram topic. Add or remove a rule from the spam menu, or use `/spamadd keyword` and `/spamdel keyword`. Enable TGuard by configuring `TGUARD_API_URL` and the `TGUARD_API_KEY` Cloudflare secret.
 
