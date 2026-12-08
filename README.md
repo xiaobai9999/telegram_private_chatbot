@@ -1,4 +1,4 @@
-# 🤖 Telegram Private Chatbot (v5.4.4)
+# 🤖 Telegram Private Chatbot (v5.4.5)
 
 [![Deploy to Cloudflare Workers](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/xiaobai9999/telegram_private_chatbot)
 ![GitHub stars](https://img.shields.io/github/stars/xiaobai9999/telegram_private_chatbot?style=social)
@@ -109,7 +109,7 @@ v4.0 版本移除了所有不稳定的外部 API 依赖，专注于**极致的�
 | 拉黑用户回复 | 设置封禁用户收到的提示，可关闭或恢复默认。 |
 | 权限设置 | 配置全局默认消息类型及拦截提示。单个访客话题可用 `/permissions`、`/allow`、`/disallow`、`/resetpermissions`。 |
 | 回复模板 | 管理常用回复。访客话题里用 `/r` 查看模板，用 `/r 编号` 发送。 |
-| 验证码设置 | 支持按钮、数学题、Emoji、自定义问答、贴纸、TGuard，支持随机方式和有效期。 |
+| 验证码设置 | 可启用原项目选择题、按钮、数学题、Emoji、自定义问答、贴纸和 TGuard。点「测试当前验证码」可在机器人私聊中试答，测试记录与访客验证分开。 |
 | 时区设置 | 设置自动回复规则和统计采用的时区。 |
 | 访客管理 | 在访客话题中打开单列操作菜单。其他话题会打开访客列表，可查看状态并跳转到对应话题。 |
 | 查看版本 | 查看当前 Worker 的版本。 |
